@@ -27,6 +27,7 @@
  * the section contents can be deleted.
  */
 /* USER CODE BEGIN 0 */
+
 /* USER CODE END 0 */
 #endif
 
@@ -34,11 +35,15 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include <string.h>
+#include <stdio.h>
 #include "ff_gen_drv.h"
 #include "spi.h"
+#include "usbd_cdc_if.h"
 
 static volatile DSTATUS Stat = STA_NOINIT;
 
+static char dbgbuf[80];
+static char dbgbuf2[80];
 /* SD-kort kommandoer */
 #define CMD0    (0)         // GO_IDLE_STATE
 #define CMD8    (8)         // SEND_IF_COND
@@ -141,12 +146,24 @@ static void SD_SpiSpeedUp(void)
     HAL_SPI_Init(&hspi1);
 }
 
+static void debug_print(const char *msg)
+{
+    uint32_t len = strlen(msg);
+    uint8_t result;
+    uint32_t timeout = HAL_GetTick() + 100;
+
+    do {
+        result = CDC_Transmit_FS((uint8_t*)msg, len);
+        if (result == USBD_BUSY) {
+            HAL_Delay(1);
+        }
+    } while (result == USBD_BUSY && HAL_GetTick() < timeout);
+}
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
 
 /* Private variables ---------------------------------------------------------*/
 /* Disk status */
-static volatile DSTATUS Stat = STA_NOINIT;
 
 /* USER CODE END DECL */
 
@@ -186,10 +203,12 @@ DSTATUS USER_initialize (
 )
 {
   /* USER CODE BEGIN INIT */
+sprintf(dbgbuf2, "disk_initialize KALT (pdrv=%d)\r\n", pdrv);
+debug_print(dbgbuf2);
 
   BYTE n, cmd, ty, ocr[4];
 
-  if (drv) return STA_NOINIT; // vi støtter kun ett kort (drv 0)
+  if (pdrv) return STA_NOINIT; // vi støtter kun ett kort (drv 0)
 
   SD_CS_High();
   SPI_TxRxN(0xFF, 10); // ≥74 dummy clocks med CS høy
@@ -238,6 +257,9 @@ DSTATUS USER_initialize (
       Stat = STA_NOINIT;
   }
 
+  sprintf(dbgbuf2, "disk_initialize FERDIG: CardType=0x%02X Stat=%d\r\n", ty, Stat);
+  debug_print(dbgbuf2);
+
   return Stat;
   /* USER CODE END INIT */
 }
@@ -247,12 +269,14 @@ DSTATUS USER_initialize (
   * @param  pdrv: Physical drive number (0..)
   * @retval DSTATUS: Operation status
   */
-DSTATUS USER_status (
+    DSTATUS USER_status (
 	BYTE pdrv       /* Physical drive number to identify the drive */
 )
 {
   /* USER CODE BEGIN STATUS */
-    Stat = STA_NOINIT;
+    
+    debug_print("disk_status kalt\r\n");
+    if (pdrv) return STA_NOINIT;
     return Stat;
   /* USER CODE END STATUS */
 }
@@ -273,9 +297,19 @@ DRESULT USER_read (
 )
 {
   /* USER CODE BEGIN READ */
+    sprintf(dbgbuf, "disk_read: sector=%lu count=%u\r\n", (unsigned long)sector, count);
+    debug_print(dbgbuf);
 
-  if (drv || !count) return RES_PARM;
-  if (Stat & STA_NOINIT) return RES_NOTRDY;
+    if (pdrv || !count) {
+        sprintf(dbgbuf, "  -> tidlig exit: RES_PARERR (drv/count)\r\n");
+        debug_print(dbgbuf);
+        return RES_PARERR;
+    }
+    if (Stat & STA_NOINIT) {
+        sprintf(dbgbuf, "  -> tidlig exit: RES_NOTRDY (Stat=STA_NOINIT)\r\n");
+        debug_print(dbgbuf);
+        return RES_NOTRDY;
+}
 
   if (!(CardType & CT_BLOCK)) sector *= 512; // konverter til byte-adresse hvis ikke SDHC
 
@@ -296,6 +330,9 @@ DRESULT USER_read (
   }
   SD_CS_High();
   SPI_TxRxByte(0xFF);
+
+  sprintf(dbgbuf, "  -> resultat: %d\r\n", count ? RES_ERROR : RES_OK);
+  debug_print(dbgbuf);
 
   return count ? RES_ERROR : RES_OK;
 
@@ -320,8 +357,10 @@ DRESULT USER_write (
 {
   /* USER CODE BEGIN WRITE */
   /* USER CODE HERE */
+sprintf(dbgbuf, "disk_write: sector=%lu count=%u\r\n", (unsigned long)sector, count);
+debug_print(dbgbuf);
 
-  if (drv || !count) return RES_PARM;
+  if (pdrv || !count) return RES_PARERR;
   if (Stat & STA_NOINIT) return RES_NOTRDY;
   if (Stat & STA_PROTECT) return RES_WRPRT;
 
@@ -342,6 +381,11 @@ DRESULT USER_write (
   }
   SD_CS_High();
   SPI_TxRxByte(0xFF);
+
+  sprintf(dbgbuf, "  -> resultat: %d\r\n", count ? RES_ERROR : RES_OK);
+  debug_print(dbgbuf);
+
+return count ? RES_ERROR : RES_OK;
 
   return count ? RES_ERROR : RES_OK;
 
@@ -412,7 +456,7 @@ DRESULT USER_ioctl (
           break;
 
       default:
-          res = RES_PARM;
+          res = RES_PARERR;
   }
 
   return res;

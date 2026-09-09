@@ -46,14 +46,12 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     ${CMAKE_CURRENT_SOURCE_DIR}/Drivers/I2C/i2c_test.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/Drivers/SD/sd_spi.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     ${CMAKE_CURRENT_SOURCE_DIR}/Drivers/I2C
-    ${CMAKE_CURRENT_SOURCE_DIR}/Drivers/SD
 )
 
 # Add project symbols (macros)
