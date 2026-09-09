@@ -119,15 +119,14 @@ int main(void)
     Error_Handler();
   }
   /* USER CODE BEGIN 2 */
+  HAL_Delay(1000); // gi PC-en tid til å koble opp USB CDC-porten
+
+  char buf[64];
+  sprintf(buf, "SystemCoreClock: %lu Hz\r\n", SystemCoreClock);
+  debug_print(buf);
 
   uint8_t U6_ADDRESS = 0x49;
   uint8_t VBUS_DATA[2];
-
-  HAL_Delay(2000); // gi PC-en tid til å koble opp USB CDC-porten
-
-  char buf[64];
-
-  
 
   DSTATUS stat = disk_initialize(0);
   sprintf(buf, "disk_initialize returnerte: %d\r\n", stat);
@@ -194,11 +193,15 @@ if (VBUS_STATUS == HAL_OK)
 {
     raw_vbus = ((uint16_t)VBUS_DATA[0] << 8) | VBUS_DATA[1];
     vbus = raw_vbus * 0.0016f; // Convert to Volts
+    int vbus_mV = (int)(vbus * 1000); 
     // Sett breakpoint here
+    sprintf(buf, "VBUS: %d mV\r\n", vbus_mV);
+    debug_print(buf);
 }
 
-    HAL_Delay(500);
+    HAL_Delay(1000);
     HAL_GPIO_TogglePin(USR_LED2_GPIO_Port, USR_LED2_Pin);
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -222,12 +225,11 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
-  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV1;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV3;
   RCC_OscInitStruct.PLL.PLLN = 12;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
   RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV4;
@@ -241,12 +243,12 @@ void SystemClock_Config(void)
   */
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_3) != HAL_OK)
   {
     Error_Handler();
   }

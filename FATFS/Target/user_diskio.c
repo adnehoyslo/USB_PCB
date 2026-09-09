@@ -142,7 +142,7 @@ static BYTE SD_SendCmd(BYTE cmd, DWORD arg)
 static void SD_SpiSpeedUp(void)
 {
     HAL_SPI_DeInit(&hspi1);
-    hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8; // 2 MHz ved 16MHz PCLK2
+    hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32; // 3 MHz ved 96MHz SYSCLK
     HAL_SPI_Init(&hspi1);
 }
 
@@ -269,7 +269,7 @@ debug_print(dbgbuf2);
   * @param  pdrv: Physical drive number (0..)
   * @retval DSTATUS: Operation status
   */
-    DSTATUS USER_status (
+DSTATUS USER_status (
 	BYTE pdrv       /* Physical drive number to identify the drive */
 )
 {
