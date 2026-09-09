@@ -35,6 +35,111 @@
 /* Includes ------------------------------------------------------------------*/
 #include <string.h>
 #include "ff_gen_drv.h"
+#include "spi.h"
+
+static volatile DSTATUS Stat = STA_NOINIT;
+
+/* SD-kort kommandoer */
+#define CMD0    (0)         // GO_IDLE_STATE
+#define CMD8    (8)         // SEND_IF_COND
+#define CMD9    (9)         // SEND_CSD
+#define CMD12   (12)        // STOP_TRANSMISSION
+#define CMD16   (16)        // SET_BLOCKLEN
+#define CMD17   (17)        // READ_SINGLE_BLOCK
+#define CMD24   (24)        // WRITE_BLOCK
+#define CMD55   (55)        // APP_CMD
+#define CMD58   (58)        // READ_OCR
+#define ACMD41  (41)        // SD_SEND_OP_COND
+
+static BYTE CardType = 0;   // 0=ukjent, 1=SDv1, 2=SDv2, 4=SDHC/SDXC (bitmaske)
+#define CT_SD1   0x01
+#define CT_SD2   0x02
+#define CT_SDC   0x03
+#define CT_BLOCK 0x04
+
+/* --- Lav-nivå SPI/CS-hjelpefunksjoner --- */
+
+static void SD_CS_Low(void)
+{
+    HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_RESET);
+}
+
+static void SD_CS_High(void)
+{
+    HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_SET);
+}
+
+static BYTE SPI_TxRxByte(BYTE data)
+{
+    BYTE rx = 0xFF;
+    HAL_SPI_TransmitReceive(&hspi1, &data, &rx, 1, 100);
+    return rx;
+}
+
+static void SPI_TxRxN(BYTE dummy, uint32_t n)
+{
+    while (n--) SPI_TxRxByte(dummy);
+}
+
+/* Vent til kortet svarer 0xFF (klar), med timeout */
+static int SD_WaitReady(uint32_t timeout_ms)
+{
+    uint32_t start = HAL_GetTick();
+    BYTE res;
+    do {
+        res = SPI_TxRxByte(0xFF);
+    } while (res != 0xFF && (HAL_GetTick() - start) < timeout_ms);
+    return (res == 0xFF) ? 1 : 0;
+}
+
+/* Send SD-kommando, returner R1-respons */
+static BYTE SD_SendCmd(BYTE cmd, DWORD arg)
+{
+    BYTE crc, res;
+
+    if (cmd & 0x80) {   // ACMD<n> er CMD55 etterfulgt av CMD<n>
+        cmd &= 0x7F;
+        res = SD_SendCmd(CMD55, 0);
+        if (res > 1) return res;
+    }
+
+    SD_CS_High();
+    SPI_TxRxByte(0xFF);
+    SD_CS_Low();
+
+    if (!SD_WaitReady(500)) return 0xFF;
+
+    BYTE buf[6];
+    buf[0] = 0x40 | cmd;
+    buf[1] = (BYTE)(arg >> 24);
+    buf[2] = (BYTE)(arg >> 16);
+    buf[3] = (BYTE)(arg >> 8);
+    buf[4] = (BYTE)arg;
+
+    if (cmd == CMD0) crc = 0x95;
+    else if (cmd == CMD8) crc = 0x87;
+    else crc = 0x01;
+    buf[5] = crc;
+
+    for (int i = 0; i < 6; i++) SPI_TxRxByte(buf[i]);
+
+    if (cmd == CMD12) SPI_TxRxByte(0xFF); // stuff byte etter CMD12
+
+    int n = 10;
+    do {
+        res = SPI_TxRxByte(0xFF);
+    } while ((res & 0x80) && --n);
+
+    return res;
+}
+
+/* Bytt SPI-hastighet etter vellykket init */
+static void SD_SpiSpeedUp(void)
+{
+    HAL_SPI_DeInit(&hspi1);
+    hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8; // 2 MHz ved 16MHz PCLK2
+    HAL_SPI_Init(&hspi1);
+}
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -81,8 +186,59 @@ DSTATUS USER_initialize (
 )
 {
   /* USER CODE BEGIN INIT */
-    Stat = STA_NOINIT;
-    return Stat;
+
+  BYTE n, cmd, ty, ocr[4];
+
+  if (drv) return STA_NOINIT; // vi støtter kun ett kort (drv 0)
+
+  SD_CS_High();
+  SPI_TxRxN(0xFF, 10); // ≥74 dummy clocks med CS høy
+
+  ty = 0;
+  if (SD_SendCmd(CMD0, 0) == 1) {           // inn i idle state
+      if (SD_SendCmd(CMD8, 0x1AA) == 1) {   // SDv2?
+          for (n = 0; n < 4; n++) ocr[n] = SPI_TxRxByte(0xFF);
+          if (ocr[2] == 0x01 && ocr[3] == 0xAA) {
+              uint32_t tmr;
+              for (tmr = 1000; tmr; tmr--) {
+                  if (SD_SendCmd((BYTE)(0x80 | ACMD41), 0x40000000) == 0) break;
+                  HAL_Delay(1);
+              }
+              if (tmr && SD_SendCmd(CMD58, 0) == 0) {
+                  for (n = 0; n < 4; n++) ocr[n] = SPI_TxRxByte(0xFF);
+                  ty = (ocr[0] & 0x40) ? (CT_SD2 | CT_BLOCK) : CT_SD2;
+              }
+          }
+      } else {                              // SDv1 eller MMC
+          if (SD_SendCmd((BYTE)(0x80 | ACMD41), 0) <= 1) {
+              ty = CT_SD1;
+              cmd = (BYTE)(0x80 | ACMD41);
+          } else {
+              ty = 0; // MMC støttes ikke her
+              cmd = 0;
+          }
+          if (ty) {
+              uint32_t tmr;
+              for (tmr = 1000; tmr; tmr--) {
+                  if (SD_SendCmd(cmd, 0) == 0) break;
+                  HAL_Delay(1);
+              }
+              if (!tmr || SD_SendCmd(CMD16, 512) != 0) ty = 0;
+          }
+      }
+  }
+  CardType = ty;
+  SD_CS_High();
+  SPI_TxRxByte(0xFF);
+
+  if (ty) {
+      SD_SpiSpeedUp();      // OK å øke hastighet nå
+      Stat &= ~STA_NOINIT;
+  } else {
+      Stat = STA_NOINIT;
+  }
+
+  return Stat;
   /* USER CODE END INIT */
 }
 
@@ -117,7 +273,32 @@ DRESULT USER_read (
 )
 {
   /* USER CODE BEGIN READ */
-    return RES_OK;
+
+  if (drv || !count) return RES_PARM;
+  if (Stat & STA_NOINIT) return RES_NOTRDY;
+
+  if (!(CardType & CT_BLOCK)) sector *= 512; // konverter til byte-adresse hvis ikke SDHC
+
+  if (count == 1) {
+      if ((SD_SendCmd(CMD17, sector) == 0) && SD_WaitReady(200)) {
+          BYTE token;
+          uint32_t start = HAL_GetTick();
+          do {
+              token = SPI_TxRxByte(0xFF);
+          } while (token == 0xFF && (HAL_GetTick() - start) < 200);
+
+          if (token == 0xFE) {
+              for (int i = 0; i < 512; i++) buff[i] = SPI_TxRxByte(0xFF);
+              SPI_TxRxByte(0xFF); SPI_TxRxByte(0xFF); // CRC, ignoreres
+              count = 0;
+          }
+      }
+  }
+  SD_CS_High();
+  SPI_TxRxByte(0xFF);
+
+  return count ? RES_ERROR : RES_OK;
+
   /* USER CODE END READ */
 }
 
@@ -139,7 +320,31 @@ DRESULT USER_write (
 {
   /* USER CODE BEGIN WRITE */
   /* USER CODE HERE */
-    return RES_OK;
+
+  if (drv || !count) return RES_PARM;
+  if (Stat & STA_NOINIT) return RES_NOTRDY;
+  if (Stat & STA_PROTECT) return RES_WRPRT;
+
+  if (!(CardType & CT_BLOCK)) sector *= 512;
+
+  if (count == 1) {
+      if ((SD_SendCmd(CMD24, sector) == 0) && SD_WaitReady(200)) {
+          SPI_TxRxByte(0xFE); // start-token for enkeltblokk-skriving
+          for (int i = 0; i < 512; i++) SPI_TxRxByte(buff[i]);
+          SPI_TxRxByte(0xFF); SPI_TxRxByte(0xFF); // dummy CRC
+
+          BYTE resp = SPI_TxRxByte(0xFF);
+          if ((resp & 0x1F) == 0x05) { // data akseptert
+              SD_WaitReady(500);       // vent til kortet er ferdig å skrive
+              count = 0;
+          }
+      }
+  }
+  SD_CS_High();
+  SPI_TxRxByte(0xFF);
+
+  return count ? RES_ERROR : RES_OK;
+
   /* USER CODE END WRITE */
 }
 #endif /* _USE_WRITE == 1 */
@@ -159,8 +364,58 @@ DRESULT USER_ioctl (
 )
 {
   /* USER CODE BEGIN IOCTL */
-    DRESULT res = RES_ERROR;
-    return res;
+  
+  DRESULT res = RES_ERROR;
+
+  if (Stat & STA_NOINIT) return RES_NOTRDY;
+
+  switch (cmd) {
+      case CTRL_SYNC:
+          SD_CS_Low();
+          if (SD_WaitReady(500)) res = RES_OK;
+          SD_CS_High();
+          break;
+
+      case GET_SECTOR_COUNT: {
+          BYTE csd[16];
+          if ((SD_SendCmd(CMD9, 0) == 0) && SD_WaitReady(200)) {
+              BYTE token;
+              uint32_t start = HAL_GetTick();
+              do { token = SPI_TxRxByte(0xFF); } while (token != 0xFE && (HAL_GetTick()-start) < 200);
+              for (int i = 0; i < 16; i++) csd[i] = SPI_TxRxByte(0xFF);
+              SPI_TxRxByte(0xFF); SPI_TxRxByte(0xFF);
+
+              if ((csd[0] >> 6) == 1) { // CSD v2 (SDHC/SDXC)
+                  DWORD csize = ((DWORD)(csd[7] & 0x3F) << 16) | ((DWORD)csd[8] << 8) | csd[9];
+                  *(DWORD*)buff = (csize + 1) * 1024;
+              } else { // CSD v1
+                  DWORD csize = ((DWORD)(csd[6] & 0x03) << 10) | ((DWORD)csd[7] << 2) | (csd[8] >> 6);
+                  BYTE csize_mult = ((csd[9] & 0x03) << 1) | (csd[10] >> 7);
+                  BYTE read_bl_len = csd[5] & 0x0F;
+                  *(DWORD*)buff = (csize + 1) * (1 << (csize_mult + 2)) * (1 << (read_bl_len - 9));
+              }
+              res = RES_OK;
+          }
+          SD_CS_High();
+          SPI_TxRxByte(0xFF);
+          break;
+      }
+
+      case GET_SECTOR_SIZE:
+          *(WORD*)buff = 512;
+          res = RES_OK;
+          break;
+
+      case GET_BLOCK_SIZE:
+          *(DWORD*)buff = 1;
+          res = RES_OK;
+          break;
+
+      default:
+          res = RES_PARM;
+  }
+
+  return res;
   /* USER CODE END IOCTL */
 }
 #endif /* _USE_IOCTL == 1 */
