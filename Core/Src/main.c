@@ -26,10 +26,10 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "i2c_test.h"
 #include "usbd_cdc_if.h"
 #include <string.h>
 #include "ff.h"
+#include "App.hpp"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -53,9 +53,10 @@
 float vbus;
 uint16_t raw_vbus;
 HAL_StatusTypeDef VBUS_STATUS;
+float vtest;
+uint16_t raw_vtest;
+HAL_StatusTypeDef V_TEST_STATUS;
 static FATFS fs;
-static FIL file;
-static BYTE sector[512];
 
 /* USER CODE END PV */
 
@@ -118,59 +119,26 @@ int main(void)
   if (MX_FATFS_Init() != APP_OK) {
     Error_Handler();
   }
+
   /* USER CODE BEGIN 2 */
   HAL_Delay(1000); // gi PC-en tid til å koble opp USB CDC-porten
-
-  char buf[64];
-  sprintf(buf, "SystemCoreClock: %lu Hz\r\n", SystemCoreClock);
-  debug_print(buf);
-
-  uint8_t U6_ADDRESS = 0x49;
-  uint8_t VBUS_DATA[2];
-
-  DSTATUS stat = disk_initialize(0);
-  sprintf(buf, "disk_initialize returnerte: %d\r\n", stat);
-  debug_print(buf);
-
-  if (stat == 0) {
-      DRESULT res = disk_read(0, sector, 0, 1);
-      sprintf(buf, "disk_read returnerte: %d\r\n", res);
-      debug_print(buf);
-
-      if (res == RES_OK) {
-          sprintf(buf, "Siste 2 bytes: 0x%02X 0x%02X\r\n", sector[510], sector[511]);
-          debug_print(buf);
-      }
+  FRESULT fres = f_mount(&fs, "", 1); // Montere SD-kortet
+  if (fres != FR_OK) {
+    HAL_GPIO_WritePin(USR_LED1_GPIO_Port, USR_LED1_Pin, GPIO_PIN_SET); // Sett LED1 hvis SD-kortet ikke kan monteres
+    debug_print("Error mounting SD card\n");
+  } 
+  else {
+    HAL_GPIO_WritePin(USR_LED1_GPIO_Port, USR_LED1_Pin, GPIO_PIN_RESET); // Slå av LED1 hvis SD-kortet er montert
+    debug_print("SD card mounted successfully\n");
   }
 
- //----------------------------------
-
-  FRESULT fres = f_mount(&fs, "", 1); // 1 = mount umiddelbart
-  sprintf(buf, "f_mount returnerte: %d\r\n", fres);
-  debug_print(buf);
-
-  UINT bytesWritten;
-  FRESULT fres2 = f_open(&file, "test.txt", FA_CREATE_ALWAYS | FA_WRITE);
-  sprintf(buf, "f_open returnerte: %d\r\n", fres2);
-  debug_print(buf);
-
-  if (fres2 == FR_OK) {
-      const char *testStr = "Hello fra STM32G431!\r\n";
-      FRESULT fres3 = f_write(&file, testStr, strlen(testStr), &bytesWritten);
-      sprintf(buf, "f_write returnerte: %d, skrev %u bytes\r\n", fres3, bytesWritten);
-      debug_print(buf);
-
-      FRESULT fres4 = f_close(&file);
-      sprintf(buf, "f_close returnerte: %d\r\n", fres4);
-      debug_print(buf);
-  }
-
-
+  App_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
+  App_Loop();
   {
     if (HAL_GPIO_ReadPin(SD_CD_GPIO_Port, SD_CD_Pin) == GPIO_PIN_RESET)
     {
@@ -180,24 +148,6 @@ int main(void)
     {
         HAL_GPIO_WritePin(USR_LED3_GPIO_Port, USR_LED3_Pin, GPIO_PIN_RESET);
     }
-
-      VBUS_STATUS = I2C_ReadRegister(
-    &hi2c1,
-    U6_ADDRESS,
-    0x02,
-    VBUS_DATA,
-    2
-);
-
-if (VBUS_STATUS == HAL_OK)
-{
-    raw_vbus = ((uint16_t)VBUS_DATA[0] << 8) | VBUS_DATA[1];
-    vbus = raw_vbus * 0.0016f; // Convert to Volts
-    int vbus_mV = (int)(vbus * 1000); 
-    // Sett breakpoint here
-    sprintf(buf, "VBUS: %d mV\r\n", vbus_mV);
-    debug_print(buf);
-}
 
     HAL_Delay(1000);
     HAL_GPIO_TogglePin(USR_LED2_GPIO_Port, USR_LED2_Pin);
