@@ -263,25 +263,6 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
-  if (*Len >= 4 &&
-      Buf[0] == 'P' &&
-      Buf[1] == 'I' &&
-      Buf[2] == 'N' &&
-      Buf[3] == 'G')
-  {
-      char response[64];
-
-snprintf(
-    response,
-    sizeof(response),
-    "STATUS=%d RAW=%u VBUS=%d\r\n",
-    VBUS_STATUS,
-    raw_vbus,
-    (int)(vbus * 1000.0f)
-);
-
-CDC_Transmit_FS((uint8_t*)response, strlen(response));
-  }
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
   USBD_CDC_ReceivePacket(&hUsbDeviceFS);
   return (USBD_OK);

@@ -1,37 +1,66 @@
-#pragma once
-#include "main.h" // gir deg I2C_HandleTypeDef osv.
-
-// Definerer alle registerene i INA236
-enum class Registers : uint8_t {
-    Configuration = 0x00,
-    Shunt_Voltage = 0x01,
-    Bus_Voltage = 0x02,
-    Power = 0x03,
-    Current = 0x04,
-    Calibration = 0x05,
-    Mask_Enable = 0x06,
-    Alert_Limit = 0x07,
-    Manufacturer_ID = 0x3E,
-    Device_ID = 0x3F
-}
+#include "INA236.hpp"
+#include "i2c.h"
+#include "stm32g4xx_hal_i2c.h"
+#include <cstdint>
 
 
 
+HAL_StatusTypeDef INA236::CONFIG(ADCRange ADCRANGE, AVG Averaging, ConversionTime VBUSCT, ConversionTime VSHCT) {
+    uint16_t MemAddress = static_cast<uint16_t>(Registers::Configuration);
+    
+    // Henter ut tallverdier og flytter bitsene til riktig plass ved bitvis shift (<<)
+    uint16_t ADCRANGE_RAW = static_cast<uint16_t> (ADCRANGE) << 12; // bit 12
+    uint16_t AVG_RAW = static_cast<uint16_t> (Averaging) << 9; // bit 11-9
+    uint16_t VBUSCT_RAW = static_cast<uint16_t> (VBUSCT) << 6; // bit 8-6
+    uint16_t VSHCT_RAW = static_cast<uint16_t> (VSHCT) << 3; // bit 5-3
+
+    // Default verdier som jeg ikke skal endre, flyttes også til riktig plass
+    uint16_t RST = 0b0 << 15; //bit 15
+    uint16_t RESERVED = 0b0 << 13; // bit 14-13
+    uint16_t MODE = 0b111; // bit 2-0
+
+    //Setter sammen alt til en 16bit verdi som skal skrives i registeret
+    uint16_t ConfigValue = ADCRANGE_RAW | AVG_RAW | VBUSCT_RAW | VSHCT_RAW | RST | RESERVED | MODE;
+    
+    // Deler til 2 bytes og samler de i en array
+    uint8_t high_byte = (ConfigValue >> 8) & 0xFF;
+    uint8_t low_byte = ConfigValue & 0xFF;
+    uint8_t bytesToSend[2] = {high_byte, low_byte};
+
+    return HAL_I2C_Mem_Write(&hi2c1, Device_Address_raw, MemAddress, I2C_MEMADD_SIZE_8BIT, bytesToSend, 2, 10);
+};
+
+HAL_StatusTypeDef INA236::SHUNT_CAL(uint16_t SHUNT_CAL) {
+    uint16_t MemAddress = static_cast<uint16_t> (Registers::Calibration);
+
+    // Deler til 2 bytes og samler de i en array
+    uint8_t high_byte = (SHUNT_CAL >> 8) & 0xFF;
+    uint8_t low_byte = SHUNT_CAL & 0xFF;
+    uint8_t bytesToSend[2] = {high_byte, low_byte};
+
+    return HAL_I2C_Mem_Write(&hi2c1, Device_Address_raw, MemAddress, I2C_MEMADD_SIZE_8BIT, bytesToSend, 2, 10);
+};
+
+std::array<uint16_t, 3> INA236::GET_RAW_DATA(){
+    std::array<uint16_t, 3> RAW_DATA;
+
+    uint16_t Voltage_Address = static_cast<uint16_t> (Registers::Bus_Voltage);
+    uint16_t Current_Address = static_cast<uint16_t> (Registers::Current);
+    uint16_t Power_Address = static_cast<uint16_t> (Registers::Power);
+
+    uint8_t Voltage_array[2];
+    uint8_t Current_array[2];
+    uint8_t Power_array[2];
+
+    HAL_I2C_Mem_Read(&hi2c1, Device_Address_raw, Voltage_Address,I2C_MEMADD_SIZE_8BIT, Voltage_array, 2, 10);
+    HAL_I2C_Mem_Read(&hi2c1, Device_Address_raw, Current_Address,I2C_MEMADD_SIZE_8BIT, Current_array, 2, 10);
+    HAL_I2C_Mem_Read(&hi2c1, Device_Address_raw, Power_Address,I2C_MEMADD_SIZE_8BIT, Power_array, 2, 10);
+
+    RAW_DATA[static_cast<uint8_t>(DataIndex::Voltage)] = static_cast<uint16_t> (Voltage_array[0]) << 8 | Voltage_array[1];
+    RAW_DATA[static_cast<uint8_t>(DataIndex::Current)] = static_cast<uint16_t> (Current_array[0]) << 8 | Current_array[1];
+    RAW_DATA[static_cast<uint8_t>(DataIndex::Power)] = static_cast<uint16_t> (Power_array[0]) << 8 | Power_array[1];
+    return RAW_DATA;
+};
 
 
 
-/* 
-CONFIG INA236:
-- Ønsker +/- 20.48mV på begge, Config register bit 12 = 1b
-- Tenker å sample på 1kHz, det betyr INA236 output registers må oppdateres hvert 1ms.
-- Ønsker ingen AVG da det fort sprenger tidsbudsjett, Config register bit 11-9 = 000b, dette er default
-- Config register bit 8-6 = 001b, VBUS convertion time = 204us
-- Config register bit 5-3 = 001b, V SHUNT converstion time = 204us
-- TOTALT 408 us converstion time som gir tid til I2C og andre ting å hente dataen.
-*/
-
-/* 
-Calibration INA236:
-- SHUNT_CAL = 0.00512/(Current_LSB x Rshunt)
-- SHUNT_CAL = 0.00512/()
-*/

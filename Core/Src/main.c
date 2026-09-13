@@ -50,12 +50,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-float vbus;
-uint16_t raw_vbus;
-HAL_StatusTypeDef VBUS_STATUS;
-float vtest;
-uint16_t raw_vtest;
-HAL_StatusTypeDef V_TEST_STATUS;
+
 static FATFS fs;
 
 /* USER CODE END PV */
@@ -68,19 +63,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void debug_print(const char *msg)
-{
-    uint32_t len = strlen(msg);
-    uint8_t result;
-    uint32_t timeout = HAL_GetTick() + 100;
 
-    do {
-        result = CDC_Transmit_FS((uint8_t*)msg, len);
-        if (result == USBD_BUSY) {
-            HAL_Delay(1);
-        }
-    } while (result == USBD_BUSY && HAL_GetTick() < timeout);
-}
 /* USER CODE END 0 */
 
 /**
@@ -119,7 +102,6 @@ int main(void)
   if (MX_FATFS_Init() != APP_OK) {
     Error_Handler();
   }
-
   /* USER CODE BEGIN 2 */
   HAL_Delay(1000); // gi PC-en tid til å koble opp USB CDC-porten
   FRESULT fres = f_mount(&fs, "", 1); // Montere SD-kortet
@@ -149,7 +131,6 @@ int main(void)
         HAL_GPIO_WritePin(USR_LED3_GPIO_Port, USR_LED3_Pin, GPIO_PIN_RESET);
     }
 
-    HAL_Delay(1000);
     HAL_GPIO_TogglePin(USR_LED2_GPIO_Port, USR_LED2_Pin);
 
     /* USER CODE END WHILE */

@@ -1,9 +1,19 @@
 #pragma once
 
 #ifdef __cplusplus
+#include "INA236/INA236.hpp"
+
+extern uint16_t INA236_TRIMMER_CAL;
+extern uint16_t INA236_VBUS_CAL;
+extern INA236 INA236_VBUS;
+extern INA236 INA236_TRIMMER;
+#endif
+
+#ifdef __cplusplus
 extern "C" {
 #endif
 
+void debug_print(const char *msg);
 void App_Init(void);
 void App_Loop(void);
 

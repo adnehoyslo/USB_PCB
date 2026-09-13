@@ -44,8 +44,11 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Set compiler options
 target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>
+    
 )
-
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
+    -u _printf_float
+)
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
@@ -61,6 +64,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/App/BMI270/BMI270.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/App/INA236/INA236.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/App/SD_CARD/SD_CARD.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/I2C/I2C.cpp
 )
 
 # Add include paths
@@ -70,6 +74,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/App/BMI270
     ${CMAKE_CURRENT_SOURCE_DIR}/App/INA236
     ${CMAKE_CURRENT_SOURCE_DIR}/App/SD_CARD
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/I2C
 )
 
 # Add project symbols (macros)
