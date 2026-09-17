@@ -6,7 +6,7 @@
 
 
 HAL_StatusTypeDef INA236::CONFIG(ADCRange ADCRANGE, AVG Averaging, ConversionTime VBUSCT, ConversionTime VSHCT) {
-    uint16_t MemAddress = static_cast<uint16_t>(Registers::Configuration);
+    uint16_t MemAddress = static_cast<uint16_t>(INA236_Registers::Configuration);
     
     // Henter ut tallverdier og flytter bitsene til riktig plass ved bitvis shift (<<)
     uint16_t ADCRANGE_RAW = static_cast<uint16_t> (ADCRANGE) << 12; // bit 12
@@ -31,7 +31,7 @@ HAL_StatusTypeDef INA236::CONFIG(ADCRange ADCRANGE, AVG Averaging, ConversionTim
 };
 
 HAL_StatusTypeDef INA236::SHUNT_CAL(uint16_t SHUNT_CAL) {
-    uint16_t MemAddress = static_cast<uint16_t> (Registers::Calibration);
+    uint16_t MemAddress = static_cast<uint16_t> (INA236_Registers::Calibration);
 
     // Deler til 2 bytes og samler de i en array
     uint8_t high_byte = (SHUNT_CAL >> 8) & 0xFF;
@@ -44,9 +44,9 @@ HAL_StatusTypeDef INA236::SHUNT_CAL(uint16_t SHUNT_CAL) {
 std::array<uint16_t, 3> INA236::GET_RAW_DATA(){
     std::array<uint16_t, 3> RAW_DATA;
 
-    uint16_t Voltage_Address = static_cast<uint16_t> (Registers::Bus_Voltage);
-    uint16_t Current_Address = static_cast<uint16_t> (Registers::Current);
-    uint16_t Power_Address = static_cast<uint16_t> (Registers::Power);
+    uint16_t Voltage_Address = static_cast<uint16_t> (INA236_Registers::Bus_Voltage);
+    uint16_t Current_Address = static_cast<uint16_t> (INA236_Registers::Current);
+    uint16_t Power_Address = static_cast<uint16_t> (INA236_Registers::Power);
 
     uint8_t Voltage_array[2];
     uint8_t Current_array[2];

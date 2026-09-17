@@ -3,8 +3,8 @@
 #ifdef __cplusplus
 #include "INA236/INA236.hpp"
 
-extern uint16_t INA236_TRIMMER_CAL;
-extern uint16_t INA236_VBUS_CAL;
+extern const uint16_t INA236_TRIMMER_CAL;
+extern const uint16_t INA236_VBUS_CAL;
 extern INA236 INA236_VBUS;
 extern INA236 INA236_TRIMMER;
 #endif

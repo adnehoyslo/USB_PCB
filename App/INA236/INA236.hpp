@@ -6,12 +6,14 @@
 #include "i2c.h"
 #include <array>
 
-enum class DevAddress : uint8_t {
+// Device Addresses 
+enum class DevAddress : const uint8_t {
     INA236_VBUS = 0x49,
-    INA236_TRIMMER = 0x48
+    INA236_TRIMMER = 0x48,
 };
+
 // Definerer alle register i INA236
-enum class Registers : uint8_t {
+enum class INA236_Registers : const uint8_t {
     Configuration = 0x00,
     Shunt_Voltage = 0x01,
     Bus_Voltage = 0x02,
@@ -24,12 +26,12 @@ enum class Registers : uint8_t {
     Device_ID = 0x3F
 };
 
-enum class ADCRange : uint8_t {
+enum class ADCRange : const uint8_t {
     mv81_92 = 0,
     mv20_48 = 1
 };
 
-enum class AVG : uint8_t {
+enum class AVG : const uint8_t {
     x1 = 0b000,
     x4 = 0b001,
     x16 = 0b010,
@@ -40,7 +42,7 @@ enum class AVG : uint8_t {
     x1024 = 0b111
 };
 
-enum class ConversionTime : uint8_t {
+enum class ConversionTime : const uint8_t {
     us140 = 0b000,
     us204 = 0b001,
     us332 = 0b010,
@@ -51,7 +53,7 @@ enum class ConversionTime : uint8_t {
     us8244 = 0b111
 };
 
-enum class DataIndex : uint8_t { Voltage = 0, Current = 1, Power = 2};
+enum class DataIndex : const uint8_t { Voltage = 0, Current = 1, Power = 2};
 
 /**
     *   @brief INA236 sensor

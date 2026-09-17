@@ -1,16 +1,20 @@
 #include "app.hpp"
 #include "stm32g4xx_hal.h"  // HAL_GetTick, HAL_Delay
 #include "usbd_cdc_if.h"    // CDC_Transmit_FS, USBD_BUSY
+#include <cstdint>
 #include <cstring>          // strlen
 #include <cstdio>           // sprintf
+#include "BMI270.hpp"
 
-// INA236.hpp kommer allerede inn via app.hpp (innenfor __cplusplus-guard)
 
-uint16_t INA236_TRIMMER_CAL = 32767;
-uint16_t INA236_VBUS_CAL = 8389;
+
+const uint16_t INA236_TRIMMER_CAL = 32767;
+const uint16_t INA236_VBUS_CAL = 8389;
 
 INA236 INA236_VBUS(DevAddress::INA236_VBUS);
 INA236 INA236_TRIMMER(DevAddress::INA236_TRIMMER);
+BMI270 IMU(BMI270_DevAddress::BMI270);
+
 
 void debug_print(const char *msg)
 {
@@ -34,20 +38,7 @@ extern "C" void App_Init(void)
     INA236_TRIMMER.CONFIG(ADCRange::mv20_48, AVG::x64, ConversionTime::us140, ConversionTime::us140);
     INA236_TRIMMER.SHUNT_CAL(INA236_TRIMMER_CAL);
 
-    HAL_StatusTypeDef cal_status = INA236_TRIMMER.SHUNT_CAL(INA236_TRIMMER_CAL);
-    char buf[64];
-    sprintf(buf, "Trimmer SHUNT_CAL status: %d\r\n", cal_status);
-    debug_print(buf);
-
-    uint8_t cal_bytes[2];
-    HAL_I2C_Mem_Read(&hi2c1, static_cast<uint8_t>(DevAddress::INA236_TRIMMER) << 1,
-                    static_cast<uint16_t>(Registers::Calibration),
-                    I2C_MEMADD_SIZE_8BIT, cal_bytes, 2, 10);
-
-    uint16_t cal_readback = static_cast<uint16_t>(cal_bytes[0]) << 8 | cal_bytes[1];
-
-    sprintf(buf, "Trimmer CAL readback: %u (forventet 32768)\r\n", cal_readback);
-    debug_print(buf);
+    IMU.BMI270_INIT();
 }
 
 extern "C" void App_Loop(void)

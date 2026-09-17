@@ -103,25 +103,32 @@ int main(void)
     Error_Handler();
   }
   /* USER CODE BEGIN 2 */
-  HAL_Delay(1000); // gi PC-en tid til å koble opp USB CDC-porten
+  HAL_Delay(2000); // gi PC-en tid til å koble opp USB CDC-porten
+
+  // Montere SD kort og sjekk om det var vellykket
   FRESULT fres = f_mount(&fs, "", 1); // Montere SD-kortet
   if (fres != FR_OK) {
     HAL_GPIO_WritePin(USR_LED1_GPIO_Port, USR_LED1_Pin, GPIO_PIN_SET); // Sett LED1 hvis SD-kortet ikke kan monteres
-    debug_print("Error mounting SD card\n");
+    debug_print("Error mounting SD card\r\n");
   } 
   else {
     HAL_GPIO_WritePin(USR_LED1_GPIO_Port, USR_LED1_Pin, GPIO_PIN_RESET); // Slå av LED1 hvis SD-kortet er montert
-    debug_print("SD card mounted successfully\n");
+    debug_print("SD card mounted successfully\r\n");
   }
 
+  
+
+
+  // Initialiser koden i App.cpp
   App_Init();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1)
-  App_Loop();
-  {
+  while (1)  {
+    App_Loop();
+    
     if (HAL_GPIO_ReadPin(SD_CD_GPIO_Port, SD_CD_Pin) == GPIO_PIN_RESET)
     {
         HAL_GPIO_WritePin(USR_LED3_GPIO_Port, USR_LED3_Pin, GPIO_PIN_SET);
