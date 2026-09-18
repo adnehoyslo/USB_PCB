@@ -30,6 +30,40 @@ void debug_print(const char *msg)
     } while (result == USBD_BUSY && HAL_GetTick() < timeout);
 }
 
+BMI270 imu(BMI270_DevAddress::BMI270);
+
+extern "C" void ProcessAndPrintIMUData(void)
+{
+    std::array<int16_t, 6> imuData = imu.IMU_DATA();
+    std::array<int16_t, 2> tempData; // NB: TEMP_DATA() er uint8_t-array i din kode, se note under
+    uint8_t rawTemp[2];
+    HAL_I2C_Mem_Read(&hi2c2, static_cast<uint8_t>(BMI270_DevAddress::BMI270) << 1,
+                      static_cast<uint8_t>(BMI270_Registers::TEMP_DATA_START),
+                      I2C_MEMADD_SIZE_8BIT, rawTemp, 2, 10);
+    int16_t rawTempValue = static_cast<int16_t>(static_cast<uint16_t>(rawTemp[1]) << 8 | rawTemp[0]);
+
+    // Skaleringsfaktorer - ANTAR ±8g og ±2000dps (fabrikk-default) - VERIFISER I DATABLADET SENERE
+    constexpr float ACC_SENSITIVITY = 4096.0f;  // LSB/g ved ±8g
+    constexpr float GYR_SENSITIVITY = 16.4f;    // LSB/(°/s) ved ±2000dps
+
+    float accelX = imuData[0] / ACC_SENSITIVITY;
+    float accelY = imuData[1] / ACC_SENSITIVITY;
+    float accelZ = imuData[2] / ACC_SENSITIVITY;
+    float gyroX  = imuData[3] / GYR_SENSITIVITY;
+    float gyroY  = imuData[4] / GYR_SENSITIVITY;
+    float gyroZ  = imuData[5] / GYR_SENSITIVITY;
+
+    // Temperaturformel fra databladet: (raw / 512) + 23
+    float tempC = (rawTempValue == -32768) ? -999.0f : (static_cast<float>(rawTempValue) / 512.0f) + 23.0f;
+
+    char buf[160];
+    /* sprintf(buf, "aX:%.2f,aY:%.2f,aZ:%.2f,gX:%.2f,gY:%.2f,gZ:%.2f,t:%.2f\r\n",
+        accelX, accelY, accelZ, gyroX, gyroY, gyroZ, tempC); */
+    sprintf(buf, "aX:%.2f,aY:%.2f,aZ:%.2f\r\n",
+        accelX, accelY, accelZ);
+    debug_print(buf);
+}
+
 extern "C" void App_Init(void)
 {
     INA236_VBUS.CONFIG(ADCRange::mv20_48, AVG::x1, ConversionTime::us204, ConversionTime::us204);
@@ -38,7 +72,10 @@ extern "C" void App_Init(void)
     INA236_TRIMMER.CONFIG(ADCRange::mv20_48, AVG::x64, ConversionTime::us140, ConversionTime::us140);
     INA236_TRIMMER.SHUNT_CAL(INA236_TRIMMER_CAL);
 
-    IMU.BMI270_INIT();
+    IMU.INIT();
+    HAL_Delay(500);
+    IMU.StartDataPerformance();
+    HAL_Delay(500);
 }
 
 extern "C" void App_Loop(void)
@@ -60,10 +97,12 @@ extern "C" void App_Loop(void)
     float VBUS_CURRENT_mA = static_cast<float>(raw_vbus_current) * 0.015259f;
     float TRIMMER_CURRENT_mA = static_cast<float>(raw_trimmer_current) * 0.00390625f;
 
-    char buf[128];
+    /* char buf[128];
     sprintf(buf, "VBUS VOLTAGE: %.2f mV, VBUS CURRENT: %.2f mA\r\n, TRIMMER VOLTAGE: %.2f mV, TRIMMER CURRENT: %.2f mA\r\n", VBUS_VOLTAGE_mV, VBUS_CURRENT_mA, TRIMMER_VOLTAGE_mV, TRIMMER_CURRENT_mA);
     debug_print(buf);
-    HAL_Delay(1000);
+    HAL_Delay(1000); */
+    ProcessAndPrintIMUData();
+    HAL_Delay(50);
 }
 
 /* 

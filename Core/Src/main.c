@@ -21,6 +21,7 @@
 #include "app_fatfs.h"
 #include "i2c.h"
 #include "spi.h"
+#include "stm32g4xx_hal.h"
 #include "usb_device.h"
 #include "gpio.h"
 
@@ -115,6 +116,7 @@ int main(void)
     HAL_GPIO_WritePin(USR_LED1_GPIO_Port, USR_LED1_Pin, GPIO_PIN_RESET); // Slå av LED1 hvis SD-kortet er montert
     debug_print("SD card mounted successfully\r\n");
   }
+  HAL_Delay(500); // gi tid til å sende meldinger
 
   
 
@@ -138,7 +140,7 @@ int main(void)
         HAL_GPIO_WritePin(USR_LED3_GPIO_Port, USR_LED3_Pin, GPIO_PIN_RESET);
     }
 
-    HAL_GPIO_TogglePin(USR_LED2_GPIO_Port, USR_LED2_Pin);
+    // HAL_GPIO_TogglePin(USR_LED2_GPIO_Port, USR_LED2_Pin); 
 
     /* USER CODE END WHILE */
 

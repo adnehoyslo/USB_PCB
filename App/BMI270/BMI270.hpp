@@ -20,9 +20,22 @@ enum class BMI270_Registers : uint8_t {
     //Andre register addresser
     CHIP_ID = 0x00,
     INTERNAL_STATUS = 0x21,
+    ACC_CONF = 0x40,
+    GYR_CONF = 0x42,
     INIT_CTRL = 0x59,
     PWR_CONF = 0x7C,
+    PWR_CTRL = 0x7D,
     CMD = 0x7E
+};
+
+enum class BMI270_DataIndex : const uint8_t {
+    // IMU
+    Accel_x = 0, 
+    Accel_y = 1,
+    Accel_z = 2,
+    Gyro_x = 3,
+    Gyro_y = 4,
+    Gyro_z = 5
 };
 
 extern const uint8_t bmi270_config_file[];
@@ -39,6 +52,11 @@ class BMI270 {
     }
     uint8_t readRegister(BMI270_Registers regAddress);
     HAL_StatusTypeDef writeRegister(BMI270_Registers regAddress, uint8_t value);
-    void BMI270_INIT();
+    void INIT();
+    void StartDataNormal();
+    void StartDataPerformance();
+
+    std::array<int16_t, 6> IMU_DATA();
+    int16_t TEMP_DATA();
 };
 

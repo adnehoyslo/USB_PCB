@@ -466,13 +466,13 @@ void BMI270::loadConfigFile() {
     HAL_Delay(20);
 }
 
-void BMI270::BMI270_INIT(){
+void BMI270::INIT(){
 
     //test kommunikasjon
     uint8_t temp_data;
     temp_data = readRegister(BMI270_Registers::CHIP_ID);
     if (temp_data != 0x24) {
-        debug_print("No communication");
+        debug_print("No communication\r\n");
         return;
     }
     //soft start
@@ -480,16 +480,74 @@ void BMI270::BMI270_INIT(){
     HAL_Delay(10);
 
     //Skriver konfig filen
-    debug_print("COMS OK, Loading config File");
+    debug_print("COMS OK, Loading config File\r\n");
     loadConfigFile();
     HAL_Delay(1);
 
     temp_data = readRegister(BMI270_Registers::INTERNAL_STATUS);
     if ((temp_data & 0x0f) != 0x01) {
-        debug_print("INIT Failed");
+        debug_print("INIT Failed\r\n");
     }
     else {
-        debug_print("INIT Successful");
+        debug_print("INIT Successful\r\n");
     }
 
 }
+
+void BMI270::StartDataNormal(){
+    //Start Gyro, Accel, Temp sensor data, disable auxiliry
+    writeRegister(BMI270_Registers::PWR_CTRL, 0x0E);
+
+    //Enable accel filter
+    writeRegister(BMI270_Registers::ACC_CONF, 0xA8);
+
+    //Enable Gyro filter
+    writeRegister(BMI270_Registers::GYR_CONF, 0xA9);
+
+    //Disable power save bit
+    writeRegister(BMI270_Registers::PWR_CONF, 0x02);
+}
+
+void BMI270::StartDataPerformance(){
+    //Start Gyro, Accel, Temp sensor data, disable auxiliry
+    writeRegister(BMI270_Registers::PWR_CTRL, 0x0E);
+
+    //Enable accel filter
+    writeRegister(BMI270_Registers::ACC_CONF, 0xA8);
+
+    //Enable Gyro filter and noise performance optimized
+    writeRegister(BMI270_Registers::GYR_CONF, 0xE9);
+
+    //Disable power save bit
+    writeRegister(BMI270_Registers::PWR_CONF, 0x02);
+}
+
+std::array<int16_t, 6> BMI270::IMU_DATA(){
+    uint16_t RegAddress = static_cast<uint16_t>(BMI270_Registers::ACC_DATA_START);
+
+    std::array<int16_t, 6> Data;
+    uint8_t Data_array[12];
+
+    HAL_I2C_Mem_Read(&hi2c2, Device_Address_Raw, RegAddress, I2C_MEMADD_SIZE_8BIT, Data_array, 12, 10);
+
+    Data[static_cast<uint8_t>(BMI270_DataIndex::Accel_x)] = static_cast<int16_t>(static_cast<uint16_t>(Data_array[1]) << 8 | Data_array[0]);
+    Data[static_cast<uint8_t>(BMI270_DataIndex::Accel_y)] = static_cast<int16_t>(static_cast<uint16_t>(Data_array[3]) << 8 | Data_array[2]);
+    Data[static_cast<uint8_t>(BMI270_DataIndex::Accel_z)] = static_cast<int16_t>(static_cast<uint16_t>(Data_array[5]) << 8 | Data_array[4]);
+    Data[static_cast<uint8_t>(BMI270_DataIndex::Gyro_x)]  = static_cast<int16_t>(static_cast<uint16_t>(Data_array[7]) << 8 | Data_array[6]);
+    Data[static_cast<uint8_t>(BMI270_DataIndex::Gyro_y)]  = static_cast<int16_t>(static_cast<uint16_t>(Data_array[9]) << 8 | Data_array[8]);
+    Data[static_cast<uint8_t>(BMI270_DataIndex::Gyro_z)]  = static_cast<int16_t>(static_cast<uint16_t>(Data_array[11]) << 8 | Data_array[10]);
+
+    return Data;
+}
+
+int16_t BMI270::TEMP_DATA(){
+    uint16_t RegAddress = static_cast<uint16_t>(BMI270_Registers::TEMP_DATA_START);
+    uint16_t Data;
+    uint8_t Data_array[2];
+
+    HAL_I2C_Mem_Read(&hi2c2, Device_Address_Raw, RegAddress, I2C_MEMADD_SIZE_8BIT, Data_array, 2, 10);
+
+    Data = static_cast<int16_t>(static_cast<uint16_t>(Data_array[1]) << 8 | Data_array[0]);
+    return Data;
+}   
+
