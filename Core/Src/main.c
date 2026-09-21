@@ -21,7 +21,6 @@
 #include "app_fatfs.h"
 #include "i2c.h"
 #include "spi.h"
-#include "stm32g4xx_hal.h"
 #include "usb_device.h"
 #include "gpio.h"
 

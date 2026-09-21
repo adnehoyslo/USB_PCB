@@ -15,6 +15,7 @@ extern "C" {
 
 void debug_print(const char *msg);
 void ProcessAndPrintIMUData(void);
+void ProcessAndPrintINA236Data(void);
 
 void App_Init(void);
 void App_Loop(void);

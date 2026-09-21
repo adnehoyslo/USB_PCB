@@ -480,7 +480,7 @@ void BMI270::INIT(){
     HAL_Delay(10);
 
     //Skriver konfig filen
-    debug_print("COMS OK, Loading config File\r\n");
+    debug_print("IMU COMS OK, Loading config File\r\n");
     loadConfigFile();
     HAL_Delay(1);
 

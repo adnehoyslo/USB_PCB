@@ -1,12 +1,14 @@
 #include "app.hpp"
+#include "main.h"
 #include "stm32g4xx_hal.h"  // HAL_GetTick, HAL_Delay
+#include "stm32g4xx_hal_gpio.h"
 #include "usbd_cdc_if.h"    // CDC_Transmit_FS, USBD_BUSY
 #include <cstdint>
 #include <cstring>          // strlen
 #include <cstdio>           // sprintf
 #include "BMI270.hpp"
 
-
+extern USBD_HandleTypeDef hUsbDeviceFS;
 
 const uint16_t INA236_TRIMMER_CAL = 32767;
 const uint16_t INA236_VBUS_CAL = 8389;
@@ -19,23 +21,34 @@ BMI270 IMU(BMI270_DevAddress::BMI270);
 void debug_print(const char *msg)
 {
     uint32_t len = strlen(msg);
-    uint8_t result;
     uint32_t timeout = HAL_GetTick() + 100;
 
-    do {
-        result = CDC_Transmit_FS((uint8_t*)msg, len);
-        if (result == USBD_BUSY) {
-            HAL_Delay(1);
-        }
-    } while (result == USBD_BUSY && HAL_GetTick() < timeout);
+    USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData;
+
+    // Vent til forrige sending er helt ferdig før vi starter en ny
+    while (hcdc->TxState != 0 && HAL_GetTick() < timeout) {
+        HAL_Delay(1);
+    }
+
+    CDC_Transmit_FS((uint8_t*)msg, len);
+
+    // NØKKELEN: vent til DENNE sendingen faktisk er ferdig, før funksjonen returnerer
+    // — ellers kan buf (kallerens stack-minne) bli gjenbrukt mens USB fortsatt sender fra den
+    timeout = HAL_GetTick() + 100;
+    while (hcdc->TxState != 0 && HAL_GetTick() < timeout) {
+        HAL_Delay(1);
+    }
 }
 
-BMI270 imu(BMI270_DevAddress::BMI270);
+void ProcessAndPrintIMUData(void){   
 
-extern "C" void ProcessAndPrintIMUData(void)
-{
-    std::array<int16_t, 6> imuData = imu.IMU_DATA();
-    std::array<int16_t, 2> tempData; // NB: TEMP_DATA() er uint8_t-array i din kode, se note under
+    GPIO_PinState SW21_state = HAL_GPIO_ReadPin(SW21_GPIO_Port, SW21_Pin);
+    GPIO_PinState SW22_state = HAL_GPIO_ReadPin(SW22_GPIO_Port, SW22_Pin);
+
+    if (SW21_state == GPIO_PIN_RESET && SW22_state == GPIO_PIN_RESET) {
+        return;
+    }
+    std::array<int16_t, 6> imuData = IMU.IMU_DATA();
     uint8_t rawTemp[2];
     HAL_I2C_Mem_Read(&hi2c2, static_cast<uint8_t>(BMI270_DevAddress::BMI270) << 1,
                       static_cast<uint8_t>(BMI270_Registers::TEMP_DATA_START),
@@ -57,10 +70,51 @@ extern "C" void ProcessAndPrintIMUData(void)
     float tempC = (rawTempValue == -32768) ? -999.0f : (static_cast<float>(rawTempValue) / 512.0f) + 23.0f;
 
     char buf[160];
-    /* sprintf(buf, "aX:%.2f,aY:%.2f,aZ:%.2f,gX:%.2f,gY:%.2f,gZ:%.2f,t:%.2f\r\n",
-        accelX, accelY, accelZ, gyroX, gyroY, gyroZ, tempC); */
-    sprintf(buf, "aX:%.2f,aY:%.2f,aZ:%.2f\r\n",
-        accelX, accelY, accelZ);
+    if (SW21_state == GPIO_PIN_SET && SW22_state == GPIO_PIN_SET) {
+        sprintf(buf, "aX:%.2f,aY:%.2f,aZ:%.2f,gX:%.2f,gY:%.2f,gZ:%.2f,t:%.2f\r\n",
+            accelX, accelY, accelZ, gyroX, gyroY, gyroZ, tempC);
+    } 
+    
+    else if (SW21_state == GPIO_PIN_SET && SW22_state == GPIO_PIN_RESET) {
+        sprintf(buf, "aX:%.2f,aY:%.2f,aZ:%.2f\r\n",
+            accelX, accelY, accelZ);
+    }
+    else if (SW21_state == GPIO_PIN_RESET && SW22_state == GPIO_PIN_SET) {
+        sprintf(buf, "gX:%.2f,gY:%.2f,gZ:%.2f\r\n",
+            gyroX, gyroY, gyroZ);
+    }
+    
+    debug_print(buf);
+}
+
+void ProcessAndPrintINA236Data(void){
+    std::array<uint16_t, 3> VBUS_DATA = INA236_VBUS.GET_RAW_DATA();
+    std::array<uint16_t, 3> TRIMMER_DATA = INA236_TRIMMER.GET_RAW_DATA();
+
+    uint16_t raw_vbus_voltage = VBUS_DATA[static_cast<uint8_t>(DataIndex::Voltage)];
+    uint16_t raw_vbus_current = VBUS_DATA[static_cast<uint8_t>(DataIndex::Current)];
+    uint16_t raw_vbus_power = VBUS_DATA[static_cast<uint8_t>(DataIndex::Power)];
+
+    uint16_t raw_trimmer_voltage = TRIMMER_DATA[static_cast<uint8_t>(DataIndex::Voltage)];
+    uint16_t raw_trimmer_current = TRIMMER_DATA[static_cast<uint8_t>(DataIndex::Current)];
+    uint16_t raw_trimmer_power = TRIMMER_DATA[static_cast<uint8_t>(DataIndex::Power)];
+
+
+    // Bus voltage LSB er fast 1.6mV/bit (uavhengig av ADCRANGE)
+    double VBUS_VOLTAGE_mV = static_cast<double>(raw_vbus_voltage) * 1.6f;
+    double TRIMMER_VOLTAGE_mV = static_cast<double>(raw_trimmer_voltage) * 1.6f;
+
+    // Current LSB = design-maks-strøm / 32768 (regnet ut tidligere: 0.5A / 32768)
+    double VBUS_CURRENT_mA = static_cast<double>(raw_vbus_current) * 0.015259f * 50;
+    double TRIMMER_CURRENT_mA = static_cast<double>(raw_trimmer_current) * 0.00390625f * 50;
+
+    float VBUS_Power_mW = static_cast<float>(raw_vbus_power) * 0.48828f *10;
+    float TRIMMER_Power_mW = static_cast<float>(raw_trimmer_power) * 0.125f *10;
+
+    char buf[160];
+    sprintf(buf, "VBUS_V:%.2f,VBUS_I:%.2f,VBUS_P:%.2f,TRIMMER_V:%.2f,TRIMMER_I:%.2f,TRIMMER_P:%.2f\r\n",
+        VBUS_VOLTAGE_mV, VBUS_CURRENT_mA, VBUS_Power_mW,
+        TRIMMER_VOLTAGE_mV, TRIMMER_CURRENT_mA, TRIMMER_Power_mW);
     debug_print(buf);
 }
 
@@ -79,29 +133,14 @@ extern "C" void App_Init(void)
 }
 
 extern "C" void App_Loop(void)
-{
-    std::array<uint16_t, 3> VBUS_DATA = INA236_VBUS.GET_RAW_DATA();
-    std::array<uint16_t, 3> TRIMMER_DATA = INA236_TRIMMER.GET_RAW_DATA();
-
-    uint16_t raw_vbus_voltage = VBUS_DATA[static_cast<uint8_t>(DataIndex::Voltage)];
-    uint16_t raw_vbus_current = VBUS_DATA[static_cast<uint8_t>(DataIndex::Current)];
-
-    uint16_t raw_trimmer_voltage = TRIMMER_DATA[static_cast<uint8_t>(DataIndex::Voltage)];
-    uint16_t raw_trimmer_current = TRIMMER_DATA[static_cast<uint8_t>(DataIndex::Current)];
-
-    // Bus voltage LSB er fast 1.6mV/bit (uavhengig av ADCRANGE)
-    float VBUS_VOLTAGE_mV = static_cast<float>(raw_vbus_voltage) * 1.6f;
-    float TRIMMER_VOLTAGE_mV = static_cast<float>(raw_trimmer_voltage) * 1.6f;
-
-    // Current LSB = design-maks-strøm / 32768 (regnet ut tidligere: 0.5A / 32768)
-    float VBUS_CURRENT_mA = static_cast<float>(raw_vbus_current) * 0.015259f;
-    float TRIMMER_CURRENT_mA = static_cast<float>(raw_trimmer_current) * 0.00390625f;
-
-    /* char buf[128];
-    sprintf(buf, "VBUS VOLTAGE: %.2f mV, VBUS CURRENT: %.2f mA\r\n, TRIMMER VOLTAGE: %.2f mV, TRIMMER CURRENT: %.2f mA\r\n", VBUS_VOLTAGE_mV, VBUS_CURRENT_mA, TRIMMER_VOLTAGE_mV, TRIMMER_CURRENT_mA);
-    debug_print(buf);
-    HAL_Delay(1000); */
-    ProcessAndPrintIMUData();
+{   
+    GPIO_PinState SW23_state = HAL_GPIO_ReadPin(SW23_GPIO_Port, SW23_Pin);
+    if (SW23_state == GPIO_PIN_RESET){
+        ProcessAndPrintIMUData();
+    }
+    else {
+        ProcessAndPrintINA236Data();
+    }
     HAL_Delay(50);
 }
 
