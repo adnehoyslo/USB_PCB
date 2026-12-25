@@ -1,3 +1,5 @@
 build
 mx.scratch
-!.settings
+!.settingsrecordings/
+__pycache__/
+*.pyc
