@@ -23,7 +23,7 @@ sys.setswitchinterval(0.001)   # lesetråden skal få slippe til raskt selv om G
 pg.setConfigOptions(antialias=True)  # glatte linjer (uten dette tegnes kurvene med pikselhakk)
 
 MIN_DRAW_INTERVAL_S = 0.05      # grafer/tall: maks 20 bilder/s
-SCENE_INTERVAL_MS = 8           # 3D-modellen tegnes uavhengig av grafene, opptil ca. 120 bilder/s (begrenses av skjermen)
+SCENE_INTERVAL_MS = 16          # 3D-modellen tegnes uavhengig av grafene, ca. 60 bilder/s
 MAX_DRAW_INTERVAL_S = 0.5       # tregeste tegnetakt når PC-en henger etter
 SIMULATOR = "Simulator"
 COLORS = ["#6cb6ff", "#ff9e64", "#7ee787", "#d2a8ff", "#ffa657", "#79c0ff"]
@@ -301,7 +301,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._avg_period = 0.01
         # 3D-modellen har egen rask timer, uavhengig av de tunge grafene (lesing skjer i egen tråd)
         self.scene_timer = QtCore.QTimer(self)
-        self.scene_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.scene_timer.setTimerType(QtCore.Qt.CoarseTimer)   # Windows gir ofte ikke presise timere; grov timer (ca. 16 ms) holder til 60 bilder/s
         self.scene_timer.timeout.connect(self.scene_tick)
         self.scene_timer.start(SCENE_INTERVAL_MS)
 
