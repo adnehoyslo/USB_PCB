@@ -41,7 +41,7 @@ def make_plot(title: str, unit: str, names: list[str], colors: list[str]) -> tup
     w.setClipToView(True)
     w.setDownsampling(auto=True, mode="subsample")  # tegn aldri flere punkter enn det er piksler (raskere ved 500 Hz)
     w.addLegend(offset=(5, 5))
-    curves = [w.plot(pen=pg.mkPen(c, width=1.5), name=n) for n, c in zip(names, colors)]
+    curves = [w.plot(pen=pg.mkPen(c, width=1), name=n) for n, c in zip(names, colors)]
     return w, curves
 
 
