@@ -28,7 +28,7 @@ enum class BMI270_Registers : uint8_t {
     CMD = 0x7E
 };
 
-enum class BMI270_DataIndex : const uint8_t {
+enum class BMI270_DataIndex : uint8_t {
     // IMU
     Accel_x = 0, 
     Accel_y = 1,
@@ -46,17 +46,29 @@ class BMI270 {
     uint8_t Device_Address_Raw;
     void loadConfigFile();
 
+    std::array<uint8_t, 600> BufferA;
+    std::array<uint8_t, 600> BufferB;
+    volatile uint8_t activeBufferIndex = 0;  // 0 = A er aktiv, 1 = B er aktiv
+    volatile uint16_t sampleCount = 0;       // hvor mange samples i aktiv buffer nå
+    volatile bool bufferReadyToSend = false; // signaliserer til hovedløkken
+    volatile uint8_t bufferIndexToSend = 0;  // hvilken (0 eller 1) som venter på sending
+
     public:
     BMI270(BMI270_DevAddress Addr) : Device_Address(Addr) {
         Device_Address_Raw = static_cast<uint8_t> (Device_Address) << 1;
     }
+    
     uint8_t readRegister(BMI270_Registers regAddress);
     HAL_StatusTypeDef writeRegister(BMI270_Registers regAddress, uint8_t value);
+
     void INIT();
     void StartDataNormal();
     void StartDataPerformance();
 
-    std::array<int16_t, 6> IMU_DATA();
-    int16_t TEMP_DATA();
+    HAL_StatusTypeDef StartIMUReadDMA();
+    void OnSampleComplete();
+    bool IsBufferReady();
+    std::array<uint8_t, 600>& GetReadyBuffer();
+    uint8_t dmaErrorCount = 0;
 };
 

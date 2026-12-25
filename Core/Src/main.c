@@ -18,9 +18,11 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "dma.h"
 #include "app_fatfs.h"
 #include "i2c.h"
 #include "spi.h"
+#include "tim.h"
 #include "usb_device.h"
 #include "gpio.h"
 
@@ -95,6 +97,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_I2C1_Init();
   MX_I2C2_Init();
   MX_SPI1_Init();
@@ -102,9 +105,10 @@ int main(void)
   if (MX_FATFS_Init() != APP_OK) {
     Error_Handler();
   }
+  MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
   HAL_Delay(2000); // gi PC-en tid til å koble opp USB CDC-porten
-
+  
   // Montere SD kort og sjekk om det var vellykket
   FRESULT fres = f_mount(&fs, "", 1); // Montere SD-kortet
   if (fres != FR_OK) {
@@ -122,7 +126,9 @@ int main(void)
 
   // Initialiser koden i App.cpp
   App_Init();
-
+  HAL_Delay(200);
+  HAL_TIM_Base_Start_IT(&htim7); // start timer
+  HAL_Delay(200);
   /* USER CODE END 2 */
 
   /* Infinite loop */

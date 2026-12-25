@@ -453,6 +453,7 @@ HAL_StatusTypeDef BMI270::writeRegister(BMI270_Registers regAddress, uint8_t val
     return HAL_I2C_Mem_Write(&hi2c2, Device_Address_Raw, static_cast<uint8_t>(regAddress), I2C_MEMADD_SIZE_8BIT, &value, 1, 10);
 }
 
+
 void BMI270::loadConfigFile() {
     writeRegister(BMI270_Registers::PWR_CONF, 0x00);
     HAL_Delay(1);
@@ -522,32 +523,40 @@ void BMI270::StartDataPerformance(){
     writeRegister(BMI270_Registers::PWR_CONF, 0x02);
 }
 
-std::array<int16_t, 6> BMI270::IMU_DATA(){
-    uint16_t RegAddress = static_cast<uint16_t>(BMI270_Registers::ACC_DATA_START);
-
-    std::array<int16_t, 6> Data;
-    uint8_t Data_array[12];
-
-    HAL_I2C_Mem_Read(&hi2c2, Device_Address_Raw, RegAddress, I2C_MEMADD_SIZE_8BIT, Data_array, 12, 10);
-
-    Data[static_cast<uint8_t>(BMI270_DataIndex::Accel_x)] = static_cast<int16_t>(static_cast<uint16_t>(Data_array[1]) << 8 | Data_array[0]);
-    Data[static_cast<uint8_t>(BMI270_DataIndex::Accel_y)] = static_cast<int16_t>(static_cast<uint16_t>(Data_array[3]) << 8 | Data_array[2]);
-    Data[static_cast<uint8_t>(BMI270_DataIndex::Accel_z)] = static_cast<int16_t>(static_cast<uint16_t>(Data_array[5]) << 8 | Data_array[4]);
-    Data[static_cast<uint8_t>(BMI270_DataIndex::Gyro_x)]  = static_cast<int16_t>(static_cast<uint16_t>(Data_array[7]) << 8 | Data_array[6]);
-    Data[static_cast<uint8_t>(BMI270_DataIndex::Gyro_y)]  = static_cast<int16_t>(static_cast<uint16_t>(Data_array[9]) << 8 | Data_array[8]);
-    Data[static_cast<uint8_t>(BMI270_DataIndex::Gyro_z)]  = static_cast<int16_t>(static_cast<uint16_t>(Data_array[11]) << 8 | Data_array[10]);
-
-    return Data;
+void BMI270::OnSampleComplete(){
+    
+    sampleCount++;
+    if (sampleCount >= 50) {
+        bufferIndexToSend = activeBufferIndex;
+        activeBufferIndex = (activeBufferIndex == 0) ? 1 : 0;
+        sampleCount = 0;
+        bufferReadyToSend = true; 
+    }   
+    
 }
 
-int16_t BMI270::TEMP_DATA(){
-    uint16_t RegAddress = static_cast<uint16_t>(BMI270_Registers::TEMP_DATA_START);
-    uint16_t Data;
-    uint8_t Data_array[2];
+HAL_StatusTypeDef BMI270::StartIMUReadDMA(){
+    uint8_t* buff_addr;
+    if (activeBufferIndex == 0) {
+        buff_addr = BufferA.data() + 12*sampleCount;
+    }
+    else {
+        buff_addr = BufferB.data() + 12*sampleCount;
+    }
+    return HAL_I2C_Mem_Read_DMA(&hi2c2, Device_Address_Raw, static_cast<uint16_t>(BMI270_Registers::ACC_DATA_START), I2C_MEMADD_SIZE_8BIT, buff_addr, 12);
+}
 
-    HAL_I2C_Mem_Read(&hi2c2, Device_Address_Raw, RegAddress, I2C_MEMADD_SIZE_8BIT, Data_array, 2, 10);
+bool BMI270::IsBufferReady() {
+    bool temp_bool = bufferReadyToSend;
+    bufferReadyToSend = false;
+    return temp_bool;
+}
 
-    Data = static_cast<int16_t>(static_cast<uint16_t>(Data_array[1]) << 8 | Data_array[0]);
-    return Data;
-}   
-
+std::array<uint8_t, 600>& BMI270::GetReadyBuffer() {
+    if (bufferIndexToSend == 0) {
+        return BufferA;
+    }
+    else {
+        return BufferB;
+    }
+}

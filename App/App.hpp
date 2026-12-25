@@ -17,6 +17,9 @@ void debug_print(const char *msg);
 void ProcessAndPrintIMUData(void);
 void ProcessAndPrintINA236Data(void);
 
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim);
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c);
+
 void App_Init(void);
 void App_Loop(void);
 
