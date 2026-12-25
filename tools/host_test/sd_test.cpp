@@ -1,0 +1,49 @@
+// Tester SdLogger + Streamer sammen: pakker skal havne uendret i LOGnnn.BIN, og feil skal låses.
+#include "SD_CARD.hpp"
+#include <cassert>
+#include <cstdio>
+#include <unistd.h>
+#include <vector>
+
+int g_fail_write = 0;
+using namespace Protocol;
+
+int main() {
+    chdir("/tmp");
+    std::remove("LOG001.BIN"); std::remove("LOG002.BIN");
+    Streamer s; SdLogger sd;
+    uint8_t raw[12 * 50] = {1, 2, 3};
+
+    sd.poll(s, 0);
+    assert(!sd.isOpen());                              // ingen fil før kommando
+
+    s.handleCommand({static_cast<uint8_t>(Cmd::SET_STREAMS), STREAM_IMU | STREAM_SD_LOG});
+    sd.poll(s, 1);
+    assert(sd.isOpen());
+    s.pushImuBatch(raw, 50, 1000, 10);
+    for (int i = 0; i < 40; ++i) sd.poll(s, 2 + i * 30);     // tøm køen over flere runder
+    assert(s.pendingSdBytes() == 0);
+
+    s.handleCommand({static_cast<uint8_t>(Cmd::SET_STREAMS), STREAM_IMU});  // SD av
+    sd.poll(s, 5000);
+    assert(!sd.isOpen());
+
+    FILE* f = std::fopen("LOG001.BIN", "rb");
+    assert(f);
+    std::fseek(f, 0, SEEK_END);
+    assert(std::ftell(f) == 50 * (long)(HEADER_SIZE + 12 + 1));
+    std::fclose(f);
+
+    // Ny logging -> ny fil (LOG002), og skrivefeil låser feil-flagget
+    s.handleCommand({static_cast<uint8_t>(Cmd::SET_STREAMS), STREAM_IMU | STREAM_SD_LOG});
+    sd.poll(s, 6000);
+    assert(sd.isOpen());
+    g_fail_write = 1;
+    s.pushImuBatch(raw, 50, 7000, 10);
+    sd.poll(s, 6100);
+    assert(sd.hasError() && !sd.isOpen());
+    sd.poll(s, 6200);
+    assert(!sd.isOpen());                              // forsøker ikke på nytt mens biten står på
+    std::printf("SD-logger test OK\n");
+    return 0;
+}

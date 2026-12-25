@@ -52,6 +52,7 @@ class BMI270 {
     volatile uint16_t sampleCount = 0;       // hvor mange samples i aktiv buffer nå
     volatile bool bufferReadyToSend = false; // signaliserer til hovedløkken
     volatile uint8_t bufferIndexToSend = 0;  // hvilken (0 eller 1) som venter på sending
+    volatile uint32_t bufferReadyTickMs = 0; // HAL_GetTick() da siste sample i bufferen var ferdig
 
     public:
     BMI270(BMI270_DevAddress Addr) : Device_Address(Addr) {
@@ -69,6 +70,7 @@ class BMI270 {
     void OnSampleComplete();
     bool IsBufferReady();
     std::array<uint8_t, 600>& GetReadyBuffer();
+    uint32_t GetReadyTickMs() const { return bufferReadyTickMs; }
     uint8_t dmaErrorCount = 0;
 };
 

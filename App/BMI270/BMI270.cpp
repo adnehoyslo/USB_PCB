@@ -530,6 +530,7 @@ void BMI270::OnSampleComplete(){
         bufferIndexToSend = activeBufferIndex;
         activeBufferIndex = (activeBufferIndex == 0) ? 1 : 0;
         sampleCount = 0;
+        bufferReadyTickMs = HAL_GetTick();
         bufferReadyToSend = true; 
     }   
     

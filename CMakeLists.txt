@@ -65,6 +65,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/App/INA236/INA236.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/App/SD_CARD/SD_CARD.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/App/I2C/I2C.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/Protocol/Packet.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/Protocol/Streamer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/Protocol/Link.cpp
 )
 
 # Add include paths
@@ -75,6 +78,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/App/INA236
     ${CMAKE_CURRENT_SOURCE_DIR}/App/SD_CARD
     ${CMAKE_CURRENT_SOURCE_DIR}/App/I2C
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/Protocol
 )
 
 # Add project symbols (macros)

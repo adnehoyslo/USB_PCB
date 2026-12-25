@@ -10,6 +10,8 @@
 #include <cstring>          // strlen
 #include <cstdio>           // sprintf
 #include "BMI270.hpp"
+#include "Protocol/Link.hpp"
+#include "SD_CARD/SD_CARD.hpp"
 
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
@@ -19,6 +21,7 @@ const uint16_t INA236_VBUS_CAL = 8389;
 INA236 INA236_VBUS(DevAddress::INA236_VBUS);
 INA236 INA236_TRIMMER(DevAddress::INA236_TRIMMER);
 BMI270 IMU(BMI270_DevAddress::BMI270);
+static SdLogger sdLogger;
 
 
 void debug_print(const char *msg)
@@ -77,15 +80,42 @@ extern "C" void App_Init(void)
     HAL_Delay(500);
 }
 
-extern "C" void App_Loop(void)
-{   
-    if (IMU.IsBufferReady()) {
-    auto& buf = IMU.GetReadyBuffer();
-    char msg[32];
-    sprintf(msg, "Buffer klar, forste byte: 0x%02X\r\n", buf[0]);
-    debug_print(msg);
+// Leser én INA236 (3 blokkerende I2C-lesinger, ca. 0.3 ms totalt) og legger resultatet i sendekøen.
+static void sampleIna(INA236& dev, Protocol::Type type, uint32_t nowMs)
+{
+    const std::array<uint16_t, 3> raw = dev.GET_RAW_DATA();
+    Link_Streamer().pushPower(type,
+        raw[static_cast<uint8_t>(DataIndex::Voltage)],
+        static_cast<int16_t>(raw[static_cast<uint8_t>(DataIndex::Current)]),  // strømregisteret er fortegnsbehaftet
+        raw[static_cast<uint8_t>(DataIndex::Power)],
+        nowMs);
 }
 
+extern "C" void App_Loop(void)
+{
+    const uint32_t now = HAL_GetTick();
+    Protocol::Streamer& streamer = Link_Streamer();
+
+    // IMU: 50 samples er klare (hvert 500 ms ved 100 Hz). DMA fyller bufferen i bakgrunnen.
+    if (IMU.IsBufferReady()) {
+        const auto& buf = IMU.GetReadyBuffer();
+        streamer.pushImuBatch(buf.data(), 50, IMU.GetReadyTickMs(), 10);
+    }
+
+    // INA236: VBUS 100 Hz, Trimmer 50 Hz, bare når strømmen er slått på fra PC
+    static uint32_t nextVbusMs = 0;
+    static uint32_t nextTrimmerMs = 0;
+    if (streamer.isActive(Protocol::STREAM_VBUS) && static_cast<int32_t>(now - nextVbusMs) >= 0) {
+        nextVbusMs = now + 10;
+        sampleIna(INA236_VBUS, Protocol::Type::VBUS, now);
+    }
+    if (streamer.isActive(Protocol::STREAM_TRIMMER) && static_cast<int32_t>(now - nextTrimmerMs) >= 0) {
+        nextTrimmerMs = now + 20;
+        sampleIna(INA236_TRIMMER, Protocol::Type::TRIMMER, now);
+    }
+
+    sdLogger.poll(streamer, now);   // først SD (setter statusflagg), så Link (kommandoer, status, USB-sending)
+    Link_Poll(now);
 }
 
 /* 
