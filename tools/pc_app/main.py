@@ -20,6 +20,8 @@ from .sources import SerialSource, SimulatorSource, available_ports
 
 pg.setConfigOptions(antialias=True)  # glatte linjer (uten dette tegnes kurvene med pikselhakk)
 
+MIN_DRAW_INTERVAL_S = 0.05      # maks 20 bilder/s
+MAX_DRAW_INTERVAL_S = 0.5       # tregeste tegnetakt når PC-en henger etter
 SIMULATOR = "Simulator"
 COLORS = ["#6cb6ff", "#ff9e64", "#7ee787", "#d2a8ff", "#ffa657", "#79c0ff"]
 BG = "#161b22"
@@ -33,6 +35,8 @@ def make_plot(title: str, unit: str, names: list[str], colors: list[str]) -> tup
     w.getAxis("left").enableAutoSIPrefix(False)   # ikke «(x0.001)» på aksene
     w.setLabel("bottom", "tid", units="s")
     w.enableAutoRange(axis="x", enable=False)  # x styres av vindusinnstillingen
+    w.setClipToView(True)
+    w.setDownsampling(auto=True, mode="subsample")  # tegn aldri flere punkter enn det er piksler (raskere ved 500 Hz)
     w.addLegend(offset=(5, 5))
     curves = [w.plot(pen=pg.mkPen(c, width=1.5), name=n) for n, c in zip(names, colors)]
     return w, curves
@@ -189,6 +193,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.window_spin.setValue(10)
         self.window_spin.setSuffix(" s vindu")
         self.clear_btn = QtWidgets.QPushButton("Nullstill grafer")
+        self.smooth_box = QtWidgets.QCheckBox("Glatte linjer")
+        self.smooth_box.setChecked(True)
+        self.smooth_box.setToolTip("Antialiasing. Slå av hvis grafene henger etter på en treg PC.")
         self.record_btn = QtWidgets.QPushButton("Ta opp til CSV")
         self.record_btn.setCheckable(True)
         self.view_box = QtWidgets.QComboBox()
@@ -196,7 +203,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for wdg in (QtWidgets.QLabel("Port:"), self.port_box, self.refresh_btn, self.connect_btn):
             top.addWidget(wdg)
         top.addStretch(1)
-        for wdg in (QtWidgets.QLabel("Visning:"), self.view_box, self.window_spin, self.clear_btn, self.record_btn):
+        for wdg in (QtWidgets.QLabel("Visning:"), self.view_box, self.smooth_box, self.window_spin, self.clear_btn, self.record_btn):
             top.addWidget(wdg)
         root.addLayout(top)
 
@@ -255,6 +262,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clear_btn.clicked.connect(self.model.reset)
         self.record_btn.toggled.connect(self.toggle_recording)
         self.view_box.currentIndexChanged.connect(self.stack.setCurrentIndex)
+        self.smooth_box.toggled.connect(self.set_smooth)
         self.refresh_ports()
         if source_name:
             idx = self.port_box.findText(source_name)
@@ -264,7 +272,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(30)
+        self.timer.start(10)               # data leses ofte, tegning begrenses i tick()
+        self._last_draw = 0.0
+        self._draw_interval = MIN_DRAW_INTERVAL_S
+        self._prev_tick = None
+        self._avg_period = 0.01
 
     # --- Tilkobling ---
     def refresh_ports(self) -> None:
@@ -323,6 +335,12 @@ class MainWindow(QtWidgets.QMainWindow):
         mask = sum(bit for bit, b in self.stream_btns.items() if b.isChecked())
         self.write(p.build_command(p.CMD_SET_STREAMS, mask))
 
+    def set_smooth(self, on: bool) -> None:
+        pages = [self.plot_acc, self.plot_gyr, self.plot_vi, self.plot_ti, self.plot_v, self.plot_pw, self.plot_temp,
+                 self.estimate_page.plot_ang, self.estimate_page.plot_la, self.estimate_page.plot_vel]
+        for w in pages:
+            w.setAntialiasing(on)
+
     def toggle_recording(self, on: bool) -> None:
         if on:
             self.status.setText(f"Tar opp til {self.model.start_recording()}")
@@ -347,6 +365,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self._rate_text = f"{self._rate_bytes / (now - self._rate_t) / 1000:.1f} kB/s"
             self._rate_bytes = 0
             self._rate_t = now
+        # Selvjusterende tegnetakt: hvis timeren ikke får kjørt hvert 10. ms, er GUI-tråden overbelastet av tegning.
+        # Da tegnes det sjeldnere, slik at dataene fortsatt leses jevnt og grafene aldri henger flere sekunder etter.
+        if self._prev_tick is not None:
+            self._avg_period = 0.95 * self._avg_period + 0.05 * (now - self._prev_tick)
+            if self._avg_period > 0.03:
+                self._draw_interval = min(MAX_DRAW_INTERVAL_S, self._draw_interval * 1.1)
+            elif self._avg_period < 0.015:
+                self._draw_interval = max(MIN_DRAW_INTERVAL_S, self._draw_interval * 0.97)
+        self._prev_tick = now
+        if now - self._last_draw < self._draw_interval:
+            return
+        self._last_draw = now
         page = self.stack.currentIndex()
         if page == 0:
             self.update_plots()
@@ -382,7 +412,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m = self.model
         names = {p.TYPE_IMU: "IMU", p.TYPE_VBUS: "VBUS", p.TYPE_TRIMMER: "Trimmer"}
         parts = [f"{n}: {m.received[t]} mottatt / {m.lost[t]} tapt" for t, n in names.items()]
-        text = " | ".join(parts) + f" | CRC-feil: {self.parser.crc_errors} | {self._rate_text}"
+        text = " | ".join(parts) + f" | CRC-feil: {self.parser.crc_errors} | {self._rate_text} | {1 / self._draw_interval:.0f} bilder/s"
         if m.mcu_status is not None:
             st = m.mcu_status
             sd = "FEIL" if st["sd_error"] else ("logger" if st["sd_open"] else "av")
