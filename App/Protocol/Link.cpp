@@ -16,6 +16,10 @@ Protocol::Command g_queue[CMD_QUEUE_SIZE];
 volatile uint8_t g_qHead = 0;
 volatile uint8_t g_qTail = 0;
 
+bool g_statusPending = false;
+uint32_t g_statusDueMs = 0;
+uint32_t g_lastStatusMs = 0;
+
 size_t g_inFlight = 0;  // antall byte i ringbufferen som USB sender akkurat nå
 
 }  // namespace
@@ -45,7 +49,17 @@ extern "C" void Link_Poll(uint32_t nowMs) {
         g_streamer.handleCommand(g_queue[g_qTail]);
         g_qTail = (g_qTail + 1) & (CMD_QUEUE_SIZE - 1);
     }
+    // Status sendes litt ETTER en kommando, slik at SD-loggeren rekker å åpne/lukke filen først
+    // (ellers rapporteres gammel tilstand). Deretter hvert sekund så lenge noe er på eller en fil er åpen.
     if (g_streamer.statusRequested()) {
+        g_statusPending = true;
+        g_statusDueMs = nowMs + 100;
+    }
+    const bool busy = g_streamer.activeStreams() != 0 || g_streamer.statusFlags() != 0;
+    if ((g_statusPending && static_cast<int32_t>(nowMs - g_statusDueMs) >= 0) ||
+        (busy && nowMs - g_lastStatusMs >= 1000)) {
+        g_statusPending = false;
+        g_lastStatusMs = nowMs;
         g_streamer.pushStatus(nowMs);
     }
 

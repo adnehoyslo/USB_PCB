@@ -65,6 +65,7 @@ public:
 
     uint16_t droppedPackets() const { return droppedPackets_; }
     uint16_t droppedSdPackets() const { return droppedSdPackets_; }
+    uint8_t statusFlags() const { return statusFlags_; }
     void setStatusFlags(uint8_t flags) { statusFlags_ = flags; }  // bit0: SD-fil åpen, bit1: SD-feil
 
 private:
