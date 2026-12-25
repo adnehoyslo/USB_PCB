@@ -291,6 +291,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cur_temp[0].setData(tm, ym[0])
         tmax = self.model.latest_time()
         self.plot_acc.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)
+        self.plot_temp.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)  # bred plott: sett eksplisitt
 
     def update_status(self) -> None:
         if self.source is None:
