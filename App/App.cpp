@@ -115,6 +115,10 @@ extern "C" void App_Loop(void)
     }
 
     sdLogger.poll(streamer, now);   // først SD (setter statusflagg), så Link (kommandoer, status, USB-sending)
+
+    // USR_LED2 blinker (2 Hz) mens SD-filen er åpen, ellers av
+    HAL_GPIO_WritePin(USR_LED2_GPIO_Port, USR_LED2_Pin,
+        (sdLogger.isOpen() && ((now / 250) % 2 == 0)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
     Link_Poll(now);
 }
 
