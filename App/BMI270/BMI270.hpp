@@ -70,6 +70,8 @@ class BMI270 {
     void OnSampleComplete();
     bool IsBufferReady();
     std::array<uint8_t, 600>& GetReadyBuffer();
+    // Blokkerende lesing av temperatur. Må ikke kalles mens DMA-lesing pågår (se App.cpp).
+    bool ReadTemperatureRaw(int16_t& raw);
     uint32_t GetReadyTickMs() const { return bufferReadyTickMs; }
     uint8_t dmaErrorCount = 0;
 };

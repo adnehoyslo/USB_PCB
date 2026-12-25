@@ -7,6 +7,7 @@ size_t payloadSize(Type type) {
         case Type::IMU:     return 12;
         case Type::VBUS:    return 6;
         case Type::TRIMMER: return 6;
+        case Type::IMU_TEMP: return 2;
         case Type::STATUS:  return 8;
     }
     return 0;

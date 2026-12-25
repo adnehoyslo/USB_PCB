@@ -11,6 +11,7 @@ class Recorder:
         "imu": ["t_ms", "seq", "ax_g", "ay_g", "az_g", "gx_dps", "gy_dps", "gz_dps"],
         "vbus": ["t_ms", "seq", "v_V", "i_mA", "p_mW"],
         "trimmer": ["t_ms", "seq", "v_V", "i_mA", "p_mW"],
+        "temp": ["t_ms", "seq", "temp_C"],
     }
 
     def __init__(self, base_dir: str | Path = "recordings") -> None:

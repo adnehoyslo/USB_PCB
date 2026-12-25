@@ -38,6 +38,11 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual([x.seq for x in out], [1, 3])
         self.assertGreaterEqual(parser.crc_errors, 1)
 
+    def test_temperature_decode(self):
+        self.assertAlmostEqual(p.decode_temp(p.encode_temp(25.5))[0], 25.5, places=2)
+        import math
+        self.assertTrue(math.isnan(p.decode_temp(b"\x00\x80")[0]))   # -32768 = ugyldig
+
     def test_decode_scaling(self):
         ax, ay, az, gx, gy, gz = p.decode_imu(p.encode_imu((4096, 0, -4096, 164, 0, 0)))
         self.assertAlmostEqual(ax, 1.0)

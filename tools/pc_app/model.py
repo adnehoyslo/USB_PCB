@@ -1,6 +1,8 @@
 """Datamodell uten Qt: tar imot pakker, skalerer, teller tap og holder tidsserier."""
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from . import protocol as p
@@ -38,12 +40,14 @@ class Series:
         return t[start:], self.y[:, start:self.n]
 
 
-STREAM_NAMES = {p.TYPE_IMU: "imu", p.TYPE_VBUS: "vbus", p.TYPE_TRIMMER: "trimmer"}
+STREAM_NAMES = {p.TYPE_IMU: "imu", p.TYPE_VBUS: "vbus", p.TYPE_TRIMMER: "trimmer", p.TYPE_IMU_TEMP: "temp"}
 
 
 class DataModel:
     def __init__(self) -> None:
-        self.series = {"imu": Series(6), "vbus": Series(3), "trimmer": Series(3)}
+        self.series = {"imu": Series(6), "vbus": Series(3), "trimmer": Series(3), "temp": Series(1, 5000)}
+        self.latest: dict[str, tuple] = {}          # siste verdi per strøm (til tallvisning)
+        self.last_rx: dict[str, float] = {}         # tidspunkt (monotonic) for siste pakke per strøm
         self.received = {t: 0 for t in STREAM_NAMES}
         self.lost = {t: 0 for t in STREAM_NAMES}
         self._last_seq: dict[int, int] = {}
@@ -58,6 +62,8 @@ class DataModel:
             self.received[t] = 0
             self.lost[t] = 0
         self._last_seq.clear()
+        self.latest.clear()
+        self.last_rx.clear()
         self.t0_ms = None
 
     def start_recording(self, base_dir: str = "recordings") -> str:
@@ -87,8 +93,15 @@ class DataModel:
             self.t0_ms = pkt.timestamp_ms
         t = (pkt.timestamp_ms - self.t0_ms) / 1000.0
         name = STREAM_NAMES[pkt.ptype]
-        values = p.decode_imu(pkt.payload) if pkt.ptype == p.TYPE_IMU else p.decode_power(pkt.ptype, pkt.payload)
+        if pkt.ptype == p.TYPE_IMU:
+            values = p.decode_imu(pkt.payload)
+        elif pkt.ptype == p.TYPE_IMU_TEMP:
+            values = p.decode_temp(pkt.payload)
+        else:
+            values = p.decode_power(pkt.ptype, pkt.payload)
         self.series[name].append(t, values)
+        self.latest[name] = values
+        self.last_rx[name] = time.monotonic()
         if self.recorder:
             self.recorder.write(name, pkt.timestamp_ms, pkt.seq, values)
 

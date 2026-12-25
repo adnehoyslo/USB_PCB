@@ -561,3 +561,17 @@ std::array<uint8_t, 600>& BMI270::GetReadyBuffer() {
         return BufferB;
     }
 }
+bool BMI270::ReadTemperatureRaw(int16_t& raw) {
+    // Vent til en eventuell pågående DMA-lesing er ferdig (tar < 1 ms)
+    const uint32_t start = HAL_GetTick();
+    while (hi2c2.State != HAL_I2C_STATE_READY) {
+        if (HAL_GetTick() - start > 5) return false;
+    }
+    uint8_t b[2];
+    if (HAL_I2C_Mem_Read(&hi2c2, Device_Address_Raw, static_cast<uint16_t>(BMI270_Registers::TEMP_DATA_START),
+                         I2C_MEMADD_SIZE_8BIT, b, 2, 10) != HAL_OK) {
+        return false;
+    }
+    raw = static_cast<int16_t>(static_cast<uint16_t>(b[1]) << 8 | b[0]);
+    return true;
+}

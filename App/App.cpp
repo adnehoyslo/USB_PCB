@@ -102,6 +102,17 @@ extern "C" void App_Loop(void)
         streamer.pushImuBatch(buf.data(), 50, IMU.GetReadyTickMs(), 10);
     }
 
+    // Temperatur: ca. 1 Hz. TIM7 stoppes et øyeblikk så en DMA-lesing ikke starter midt i den blokkerende lesingen.
+    static uint32_t nextTempMs = 0;
+    if (streamer.isActive(Protocol::STREAM_IMU) && static_cast<int32_t>(now - nextTempMs) >= 0) {
+        nextTempMs = now + 1000;
+        int16_t rawTemp;
+        HAL_NVIC_DisableIRQ(TIM7_IRQn);
+        const bool ok = IMU.ReadTemperatureRaw(rawTemp);
+        HAL_NVIC_EnableIRQ(TIM7_IRQn);   // et utsatt timer-avbrudd fyrer straks etterpå, ingen sample går tapt
+        if (ok) streamer.pushTemp(rawTemp, now);
+    }
+
     // INA236: VBUS 100 Hz, Trimmer 50 Hz, bare når strømmen er slått på fra PC
     static uint32_t nextVbusMs = 0;
     static uint32_t nextTrimmerMs = 0;

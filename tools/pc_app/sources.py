@@ -53,9 +53,9 @@ class SimulatorSource:
     def __init__(self, drop_prob: float = 0.0, corrupt_prob: float = 0.0, seed: int | None = None) -> None:
         self._rng = random.Random(seed)
         self._t0 = time.monotonic()
-        self._next = {p.TYPE_IMU: 0.0, p.TYPE_VBUS: 0.0, p.TYPE_TRIMMER: 0.0}
-        self._period = {p.TYPE_IMU: 1 / self.IMU_HZ, p.TYPE_VBUS: 1 / self.VBUS_HZ, p.TYPE_TRIMMER: 1 / self.TRIMMER_HZ}
-        self._seq = {p.TYPE_IMU: 0, p.TYPE_VBUS: 0, p.TYPE_TRIMMER: 0, p.TYPE_STATUS: 0}
+        self._next = {p.TYPE_IMU: 0.0, p.TYPE_VBUS: 0.0, p.TYPE_TRIMMER: 0.0, p.TYPE_IMU_TEMP: 0.0}
+        self._period = {p.TYPE_IMU: 1 / self.IMU_HZ, p.TYPE_VBUS: 1 / self.VBUS_HZ, p.TYPE_TRIMMER: 1 / self.TRIMMER_HZ, p.TYPE_IMU_TEMP: 1.0}
+        self._seq = {p.TYPE_IMU: 0, p.TYPE_VBUS: 0, p.TYPE_TRIMMER: 0, p.TYPE_IMU_TEMP: 0, p.TYPE_STATUS: 0}
         self._active = 0
         self._cmd_buf = bytearray()
         self._pending_status = False
@@ -126,12 +126,18 @@ class SimulatorSource:
         now = time.monotonic() - self._t0
         ts = int(now * 1000)
         out = bytearray()
-        for ptype, stream in ((p.TYPE_IMU, p.STREAM_IMU), (p.TYPE_VBUS, p.STREAM_VBUS), (p.TYPE_TRIMMER, p.STREAM_TRIMMER)):
+        for ptype, stream in ((p.TYPE_IMU, p.STREAM_IMU), (p.TYPE_IMU_TEMP, p.STREAM_IMU),
+                              (p.TYPE_VBUS, p.STREAM_VBUS), (p.TYPE_TRIMMER, p.STREAM_TRIMMER)):
             if not self._active & stream:
                 continue
             while self._next[ptype] <= now:
                 t = self._next[ptype]
-                payload = self._imu_payload(t) if ptype == p.TYPE_IMU else self._power_payload(ptype, t)
+                if ptype == p.TYPE_IMU:
+                    payload = self._imu_payload(t)
+                elif ptype == p.TYPE_IMU_TEMP:
+                    payload = p.encode_temp(28.0 + 0.5 * math.sin(2 * math.pi * 0.02 * t) + self._rng.gauss(0, 0.05))
+                else:
+                    payload = self._power_payload(ptype, t)
                 self._emit(ptype, int(t * 1000), payload, out)
                 self._next[ptype] += self._period[ptype]
         if self._pending_status:

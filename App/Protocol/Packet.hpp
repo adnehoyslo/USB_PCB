@@ -19,6 +19,7 @@ enum class Type : uint8_t {
     IMU     = 0x01,  // 12 B: AccX,Y,Z, GyroX,Y,Z (int16 LE, rå BMI270-verdier)
     VBUS    = 0x02,  // 6 B: spenning u16, strøm i16, effekt u16 (rå INA236-registre)
     TRIMMER = 0x03,  // 6 B: som VBUS
+    IMU_TEMP = 0x04, // 2 B: BMI270-temperatur, int16 LE rå (°C = raw/512 + 23, -32768 = ugyldig). Sendes ca. 1 Hz når IMU er på
     STATUS  = 0x10,  // 8 B: aktive strømmer u8, flagg u8 (bit0 SD-fil åpen, bit1 SD-feil), droppede USB-pakker u16, droppede SD-pakker u16, 2 B reservert
 };
 

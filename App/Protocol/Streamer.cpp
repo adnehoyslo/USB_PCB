@@ -7,7 +7,8 @@ static size_t seqIndex(Type t) {
         case Type::IMU:     return 0;
         case Type::VBUS:    return 1;
         case Type::TRIMMER: return 2;
-        default:            return 3;
+        case Type::IMU_TEMP: return 3;
+        default:            return 4;
     }
 }
 
@@ -64,6 +65,13 @@ void Streamer::pushPower(Type type, uint16_t v, int16_t i, uint16_t p, uint32_t 
         static_cast<uint8_t>(p), static_cast<uint8_t>(p >> 8),
     };
     push(type, payload, 6, timestampMs);
+}
+
+void Streamer::pushTemp(int16_t raw, uint32_t timestampMs) {
+    if (!isActive(STREAM_IMU)) return;
+    const uint16_t u = static_cast<uint16_t>(raw);
+    const uint8_t payload[2] = {static_cast<uint8_t>(u), static_cast<uint8_t>(u >> 8)};
+    push(Type::IMU_TEMP, payload, 2, timestampMs);
 }
 
 void Streamer::pushStatus(uint32_t timestampMs) {

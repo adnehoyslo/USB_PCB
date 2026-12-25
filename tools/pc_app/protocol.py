@@ -11,9 +11,10 @@ START_RX = 0xBB
 TYPE_IMU = 0x01
 TYPE_VBUS = 0x02
 TYPE_TRIMMER = 0x03
+TYPE_IMU_TEMP = 0x04
 TYPE_STATUS = 0x10
 
-PAYLOAD_SIZE = {TYPE_IMU: 12, TYPE_VBUS: 6, TYPE_TRIMMER: 6, TYPE_STATUS: 8}
+PAYLOAD_SIZE = {TYPE_IMU: 12, TYPE_VBUS: 6, TYPE_TRIMMER: 6, TYPE_IMU_TEMP: 2, TYPE_STATUS: 8}
 
 STREAM_IMU = 1 << 0
 STREAM_VBUS = 1 << 1
@@ -119,6 +120,16 @@ def decode_power(ptype: int, payload: bytes) -> tuple[float, float, float]:
     v, i, p = struct.unpack("<HhH", payload)
     lsb = VBUS_CURRENT_MA_PER_LSB if ptype == TYPE_VBUS else TRIMMER_CURRENT_MA_PER_LSB
     return v * VBUS_V_PER_LSB, i * lsb, p * lsb * POWER_LSB_FACTOR
+
+
+def decode_temp(payload: bytes) -> tuple[float]:
+    """BMI270-temperatur i °C. Ugyldig måling (-32768) gir NaN."""
+    (raw,) = struct.unpack("<h", payload)
+    return (float("nan") if raw == -32768 else raw / 512.0 + 23.0,)
+
+
+def encode_temp(celsius: float) -> bytes:
+    return struct.pack("<h", int(round((celsius - 23.0) * 512)))
 
 
 def decode_status(payload: bytes) -> dict:

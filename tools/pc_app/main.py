@@ -6,6 +6,7 @@ Start:  python3 -m pc_app.main            (fra tools/)
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 
@@ -27,9 +28,54 @@ def make_plot(title: str, unit: str, names: list[str], colors: list[str]) -> tup
     w.showGrid(x=True, y=True, alpha=0.2)
     w.setLabel("left", unit)
     w.setLabel("bottom", "tid", units="s")
+    w.enableAutoRange(axis="x", enable=False)  # x styres av vindusinnstillingen
     w.addLegend(offset=(5, 5))
     curves = [w.plot(pen=pg.mkPen(c, width=1.5), name=n) for n, c in zip(names, colors)]
     return w, curves
+
+
+# (gruppe, [(etikett, enhet, strøm, kanal, desimaler)])
+NUMBER_LAYOUT = [
+    ("Akselerasjon", [("X", "g", "imu", 0, 3), ("Y", "g", "imu", 1, 3), ("Z", "g", "imu", 2, 3)]),
+    ("Gyro", [("X", "°/s", "imu", 3, 1), ("Y", "°/s", "imu", 4, 1), ("Z", "°/s", "imu", 5, 1)]),
+    ("Temperatur (BMI270)", [("Temp", "°C", "temp", 0, 2)]),
+    ("VBUS", [("Spenning", "V", "vbus", 0, 3), ("Strøm", "mA", "vbus", 1, 2), ("Effekt", "mW", "vbus", 2, 1)]),
+    ("Trimmer", [("Spenning", "V", "trimmer", 0, 3), ("Strøm", "mA", "trimmer", 1, 3), ("Effekt", "mW", "trimmer", 2, 2)]),
+]
+STALE_AFTER_S = 1.5  # temp kommer bare ca. 1 Hz, andre strømmer mye oftere
+
+
+class NumbersPage(QtWidgets.QWidget):
+    """Tallvisning: siste verdi per kanal. Viser «–» hvis strømmen ikke har sendt på en stund."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setStyleSheet(f"QGroupBox {{ font-weight: bold; }} QLabel#val {{ font-family: Consolas, monospace; font-size: 22pt; color: #6cb6ff; }}")
+        grid = QtWidgets.QGridLayout(self)
+        self.cells: list[tuple[QtWidgets.QLabel, str, int, int]] = []
+        for gi, (title, rows) in enumerate(NUMBER_LAYOUT):
+            box = QtWidgets.QGroupBox(title)
+            form = QtWidgets.QGridLayout(box)
+            for r, (label, unit, stream, ch, dec) in enumerate(rows):
+                form.addWidget(QtWidgets.QLabel(label), r, 0)
+                val = QtWidgets.QLabel("–")
+                val.setObjectName("val")
+                val.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                form.addWidget(val, r, 1)
+                form.addWidget(QtWidgets.QLabel(unit), r, 2)
+                self.cells.append((val, stream, ch, dec))
+            grid.addWidget(box, gi // 2, gi % 2)
+        grid.setRowStretch(3, 1)
+
+    def update_values(self, model: DataModel) -> None:
+        now = time.monotonic()
+        for val, stream, ch, dec in self.cells:
+            v = model.latest.get(stream)
+            fresh = stream in model.last_rx and now - model.last_rx[stream] < STALE_AFTER_S
+            if v is None or not fresh or math.isnan(v[ch]):
+                val.setText("–")
+            else:
+                val.setText(f"{v[ch]:+.{dec}f}")
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -63,10 +109,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clear_btn = QtWidgets.QPushButton("Nullstill grafer")
         self.record_btn = QtWidgets.QPushButton("Ta opp til CSV")
         self.record_btn.setCheckable(True)
+        self.view_btn = QtWidgets.QPushButton("Vis tall")
+        self.view_btn.setCheckable(True)
         for wdg in (QtWidgets.QLabel("Port:"), self.port_box, self.refresh_btn, self.connect_btn):
             top.addWidget(wdg)
         top.addStretch(1)
-        for wdg in (self.window_spin, self.clear_btn, self.record_btn):
+        for wdg in (self.view_btn, self.window_spin, self.clear_btn, self.record_btn):
             top.addWidget(wdg)
         root.addLayout(top)
 
@@ -87,6 +135,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # --- Grafer ---
         grid = QtWidgets.QGridLayout()
+        page_plots = QtWidgets.QWidget()
+        page_plots.setLayout(grid)
         c = COLORS
         self.plot_acc, self.cur_acc = make_plot("Akselerasjon", "g", ["X", "Y", "Z"], c[:3])
         self.plot_gyr, self.cur_gyr = make_plot("Gyro", "°/s", ["X", "Y", "Z"], c[:3])
@@ -94,12 +144,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot_ti, self.cur_ti = make_plot("Strøm Trimmer", "mA", ["Trimmer"], [c[1]])
         self.plot_v, self.cur_v = make_plot("Spenning", "V", ["VBUS", "Trimmer"], [c[0], c[1]])
         self.plot_pw, self.cur_pw = make_plot("Effekt", "mW", ["VBUS", "Trimmer"], [c[0], c[1]])
+        self.plot_temp, self.cur_temp = make_plot("Temperatur (BMI270)", "°C", ["Temp"], [c[2]])
         plots = [self.plot_acc, self.plot_gyr, self.plot_vi, self.plot_ti, self.plot_v, self.plot_pw]
         for i, w in enumerate(plots):
             grid.addWidget(w, i // 2, i % 2)
             if i:
                 w.setXLink(plots[0])
-        root.addLayout(grid, 1)
+        grid.addWidget(self.plot_temp, 3, 0, 1, 2)
+        self.plot_temp.setXLink(plots[0])
+        grid.setRowStretch(3, 1)
+        for r in range(3):
+            grid.setRowStretch(r, 2)
+
+        self.numbers = NumbersPage()
+        self.stack = QtWidgets.QStackedWidget()
+        self.stack.addWidget(page_plots)
+        self.stack.addWidget(self.numbers)
+        root.addWidget(self.stack, 1)
 
         # --- Statuslinje ---
         self.status = QtWidgets.QLabel("Ikke tilkoblet")
@@ -109,6 +170,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.connect_btn.clicked.connect(self.toggle_connection)
         self.clear_btn.clicked.connect(self.model.reset)
         self.record_btn.toggled.connect(self.toggle_recording)
+        self.view_btn.toggled.connect(self.toggle_view)
         self.refresh_ports()
         if source_name:
             idx = self.port_box.findText(source_name)
@@ -177,6 +239,10 @@ class MainWindow(QtWidgets.QMainWindow):
         mask = sum(bit for bit, b in self.stream_btns.items() if b.isChecked())
         self.write(p.build_command(p.CMD_SET_STREAMS, mask))
 
+    def toggle_view(self, numbers: bool) -> None:
+        self.stack.setCurrentIndex(1 if numbers else 0)
+        self.view_btn.setText("Vis grafer" if numbers else "Vis tall")
+
     def toggle_recording(self, on: bool) -> None:
         if on:
             self.status.setText(f"Tar opp til {self.model.start_recording()}")
@@ -201,7 +267,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._rate_text = f"{self._rate_bytes / (now - self._rate_t) / 1000:.1f} kB/s"
             self._rate_bytes = 0
             self._rate_t = now
-        self.update_plots()
+        if self.stack.currentIndex() == 0:
+            self.update_plots()
+        else:
+            self.numbers.update_values(self.model)
         self.update_status()
 
     def update_plots(self) -> None:
@@ -218,6 +287,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cur_v[1].setData(tt, yt[0])
         self.cur_ti[0].setData(tt, yt[1])
         self.cur_pw[1].setData(tt, yt[2])
+        tm, ym = self.model.series["temp"].window(win)
+        self.cur_temp[0].setData(tm, ym[0])
         tmax = self.model.latest_time()
         self.plot_acc.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)
 
@@ -247,6 +318,7 @@ def main() -> int:
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: sannsynlighet for tapt pakke")
     ap.add_argument("--sim-corrupt", type=float, default=0.0, help="simulator: sannsynlighet for korrupt pakke")
     ap.add_argument("--autostart", action="store_true", help="slå på alle strømmer ved tilkobling")
+    ap.add_argument("--numbers", action="store_true", help="start i tallvisning")
     ap.add_argument("--screenshot", help="lagre skjermbilde til fil og avslutt (til testing)")
     ap.add_argument("--screenshot-after", type=float, default=4.0, help="sekunder før skjermbilde")
     args = ap.parse_args()
@@ -257,6 +329,8 @@ def main() -> int:
         for b in win.stream_btns.values():
             if b.isEnabled():
                 b.setChecked(True)
+    if args.numbers:
+        win.view_btn.setChecked(True)
     win.show()
     if args.screenshot:
         def grab() -> None:

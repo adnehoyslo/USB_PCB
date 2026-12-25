@@ -49,6 +49,7 @@ public:
     // endTimestampMs - (nSamples-1-k)*samplePeriodMs, siden bufferen leveres når siste sample er ferdig.
     void pushImuBatch(const uint8_t* raw, size_t nSamples, uint32_t endTimestampMs, uint32_t samplePeriodMs);
     void pushPower(Type type, uint16_t voltageRaw, int16_t currentRaw, uint16_t powerRaw, uint32_t timestampMs);
+    void pushTemp(int16_t raw, uint32_t timestampMs);  // følger IMU-strømmen
     void pushStatus(uint32_t timestampMs);
 
     // --- Data ut (til USB) ---
@@ -74,7 +75,7 @@ private:
     ByteRing<TX_BUFFER_SIZE> tx_;
     ByteRing<SD_BUFFER_SIZE> sd_;
 
-    uint8_t seq_[4] = {0, 0, 0, 0};  // IMU, VBUS, TRIMMER, STATUS
+    uint8_t seq_[5] = {0, 0, 0, 0, 0};  // IMU, VBUS, TRIMMER, IMU_TEMP, STATUS
     uint8_t activeStreams_ = 0;
     bool statusRequested_ = false;
     uint16_t droppedPackets_ = 0;

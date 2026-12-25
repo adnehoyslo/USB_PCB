@@ -45,6 +45,16 @@ class ModelTest(unittest.TestCase):
         t, y = model.series["trimmer"].window(100)
         self.assertTrue(((y[0] > 2.5) & (y[0] < 4.0)).all())        # ingen korrupte verdier slapp gjennom
 
+    def test_temperature_follows_imu_stream(self):
+        src, model, parser = SimulatorSource(seed=5), DataModel(), p.PacketParser()
+        src.write(p.build_command(p.CMD_SET_STREAMS, p.STREAM_VBUS))
+        run(src, model, parser, 0.3)
+        self.assertEqual(model.received[p.TYPE_IMU_TEMP], 0)        # ikke uten IMU
+        src.write(p.build_command(p.CMD_SET_STREAMS, p.STREAM_IMU))
+        run(src, model, parser, 0.3)
+        self.assertGreaterEqual(model.received[p.TYPE_IMU_TEMP], 1)
+        self.assertAlmostEqual(model.latest["temp"][0], 28.0, delta=1.5)
+
     def test_csv_recording(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, model, parser = SimulatorSource(seed=4), DataModel(), p.PacketParser()
