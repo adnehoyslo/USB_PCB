@@ -46,7 +46,7 @@ class SimulatorSource:
     drop_prob / corrupt_prob brukes til å teste tapsdeteksjon og CRC-håndtering.
     """
 
-    IMU_HZ = 100
+    IMU_HZ = 500
     VBUS_HZ = 100
     TRIMMER_HZ = 50
 

@@ -513,11 +513,11 @@ void BMI270::StartDataPerformance(){
     //Start Gyro, Accel, Temp sensor data, disable auxiliry
     writeRegister(BMI270_Registers::PWR_CTRL, 0x0E);
 
-    //Enable accel filter
-    writeRegister(BMI270_Registers::ACC_CONF, 0xA8);
+    //Accel: performance filter (bit7), normal bandwidth (bits 6:4 = 010), ODR 800 Hz (bits 3:0 = 0xB)
+    writeRegister(BMI270_Registers::ACC_CONF, 0xAB);
 
-    //Enable Gyro filter and noise performance optimized
-    writeRegister(BMI270_Registers::GYR_CONF, 0xE9);
+    //Gyro: filter + noise performance (bit7, bit6), normal bandwidth (bits 5:4 = 10), ODR 800 Hz (bits 3:0 = 0xB)
+    writeRegister(BMI270_Registers::GYR_CONF, 0xEB);
 
     //Disable power save bit
     writeRegister(BMI270_Registers::PWR_CONF, 0x02);

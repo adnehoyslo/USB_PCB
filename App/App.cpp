@@ -22,6 +22,7 @@ INA236 INA236_VBUS(DevAddress::INA236_VBUS);
 INA236 INA236_TRIMMER(DevAddress::INA236_TRIMMER);
 BMI270 IMU(BMI270_DevAddress::BMI270);
 static SdLogger sdLogger;
+static constexpr uint32_t IMU_SAMPLE_PERIOD_MS = 2;   // 500 Hz, må samsvare med TIM7
 
 
 void debug_print(const char *msg)
@@ -96,10 +97,11 @@ extern "C" void App_Loop(void)
     const uint32_t now = HAL_GetTick();
     Protocol::Streamer& streamer = Link_Streamer();
 
-    // IMU: 50 samples er klare (hvert 500 ms ved 100 Hz). DMA fyller bufferen i bakgrunnen.
+    // IMU: 50 samples er klare (hvert 100 ms ved 500 Hz). DMA fyller bufferen i bakgrunnen.
+    // TIM7 gir 500 Hz (prescaler 959, periode 199 ved 96 MHz); BMI270 går på 800 Hz, så hver lesing gir ferske data.
     if (IMU.IsBufferReady()) {
         const auto& buf = IMU.GetReadyBuffer();
-        streamer.pushImuBatch(buf.data(), 50, IMU.GetReadyTickMs(), 10);
+        streamer.pushImuBatch(buf.data(), 50, IMU.GetReadyTickMs(), IMU_SAMPLE_PERIOD_MS);
     }
 
     // Temperatur: ca. 1 Hz. TIM7 stoppes et øyeblikk så en DMA-lesing ikke starter midt i den blokkerende lesingen.

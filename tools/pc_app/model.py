@@ -12,7 +12,7 @@ from .recorder import Recorder
 class Series:
     """Tidsserie med flere kanaler i en forhåndsallokert buffer."""
 
-    def __init__(self, channels: int, capacity: int = 60000) -> None:
+    def __init__(self, channels: int, capacity: int = 120000) -> None:
         self.t = np.zeros(capacity)
         self.y = np.zeros((channels, capacity))
         self.n = 0
