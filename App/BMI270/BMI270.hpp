@@ -46,13 +46,13 @@ class BMI270 {
     uint8_t Device_Address_Raw;
     void loadConfigFile();
 
-    std::array<uint8_t, 600> BufferA;
-    std::array<uint8_t, 600> BufferB;
-    volatile uint8_t activeBufferIndex = 0;  // 0 = A er aktiv, 1 = B er aktiv
-    volatile uint16_t sampleCount = 0;       // hvor mange samples i aktiv buffer nå
-    volatile bool bufferReadyToSend = false; // signaliserer til hovedløkken
-    volatile uint8_t bufferIndexToSend = 0;  // hvilken (0 eller 1) som venter på sending
-    volatile uint32_t bufferReadyTickMs = 0; // HAL_GetTick() da siste sample i bufferen var ferdig
+    // Ringbuffer: DMA/avbrudd skriver ett sample (12 byte) om gangen, hovedløkken henter ett og ett.
+    // Hvert sample sendes videre med en gang (ingen venting på full batch). 128 samples = 256 ms slingringsmonn ved 500 Hz.
+    static constexpr uint32_t RING_SAMPLES = 128;
+    std::array<uint8_t, 12 * RING_SAMPLES> ring;
+    std::array<uint32_t, RING_SAMPLES> ringTickMs;
+    volatile uint32_t head = 0;   // antall ferdige samples totalt (skrives i avbrudd)
+    uint32_t tail = 0;            // antall samples hentet ut (skrives i hovedløkken)
 
     public:
     BMI270(BMI270_DevAddress Addr) : Device_Address(Addr) {
@@ -68,11 +68,11 @@ class BMI270 {
 
     HAL_StatusTypeDef StartIMUReadDMA();
     void OnSampleComplete();
-    bool IsBufferReady();
-    std::array<uint8_t, 600>& GetReadyBuffer();
+    // Henter eldste ubrukte sample (12 byte) og tidspunktet det ble ferdig lest. false hvis ingen er klare.
+    bool PopSample(uint8_t* out12, uint32_t& tickMs);
+    uint32_t overrunCount = 0;    // samples som ble overskrevet fordi hovedløkken ikke rakk å hente dem
     // Blokkerende lesing av temperatur. Må ikke kalles mens DMA-lesing pågår (se App.cpp).
     bool ReadTemperatureRaw(int16_t& raw);
-    uint32_t GetReadyTickMs() const { return bufferReadyTickMs; }
     uint8_t dmaErrorCount = 0;
 };
 

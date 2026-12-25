@@ -1,6 +1,7 @@
 """Datamodell uten Qt: tar imot pakker, skalerer, teller tap og holder tidsserier."""
 from __future__ import annotations
 
+import threading
 import time
 
 import numpy as np
@@ -38,7 +39,7 @@ class Series:
             return self.t[:0], self.y[:, :0]
         t = self.t[:self.n]
         start = np.searchsorted(t, t[-1] - seconds)
-        return t[start:], self.y[:, start:self.n]
+        return t[start:].copy(), self.y[:, start:self.n].copy()   # kopi: bufferet kan endres av lesetråden
 
 
 STREAM_NAMES = {p.TYPE_IMU: "imu", p.TYPE_VBUS: "vbus", p.TYPE_TRIMMER: "trimmer", p.TYPE_IMU_TEMP: "temp"}
@@ -46,6 +47,8 @@ STREAM_NAMES = {p.TYPE_IMU: "imu", p.TYPE_VBUS: "vbus", p.TYPE_TRIMMER: "trimmer
 
 class DataModel:
     def __init__(self, capacity: int = 60000) -> None:
+        # Lesetråden skriver (handle), GUI-tråden leser. All tilgang til serier/estimat tas under denne låsen.
+        self.lock = threading.RLock()
         self.series = {"imu": Series(6, capacity), "vbus": Series(3, capacity), "trimmer": Series(3, capacity),
                        "temp": Series(1, min(capacity, 5000))}
         # Estimat (orientering, lineær akselerasjon, fart) beregnet på PC fra IMU-strømmen
@@ -62,21 +65,23 @@ class DataModel:
         self.t0_ms: int | None = None
 
     def reset(self) -> None:
-        for s in self.series.values():
-            s.clear()
-        for t in STREAM_NAMES:
-            self.received[t] = 0
-            self.lost[t] = 0
-        self._last_seq.clear()
-        self.reset_estimator()
-        self.est_series.clear()
-        self.latest.clear()
-        self.last_rx.clear()
-        self.t0_ms = None
+        with self.lock:
+            for s in self.series.values():
+                s.clear()
+            for t in STREAM_NAMES:
+                self.received[t] = 0
+                self.lost[t] = 0
+            self._last_seq.clear()
+            self.reset_estimator()
+            self.est_series.clear()
+            self.latest.clear()
+            self.last_rx.clear()
+            self.t0_ms = None
 
     def reset_estimator(self) -> None:
-        self.estimator.reset()
-        self.estimate = None
+        with self.lock:
+            self.estimator.reset()
+            self.estimate = None
 
     def start_recording(self, base_dir: str = "recordings") -> str:
         self.stop_recording()
@@ -89,6 +94,10 @@ class DataModel:
             self.recorder = None
 
     def handle(self, pkt: p.Packet) -> None:
+        with self.lock:
+            self._handle(pkt)
+
+    def _handle(self, pkt: p.Packet) -> None:
         if pkt.ptype == p.TYPE_STATUS:
             self.mcu_status = p.decode_status(pkt.payload)
             return
@@ -130,4 +139,5 @@ class DataModel:
         self.est_series.append(t, (e.roll_deg, e.pitch_deg, e.yaw_deg, *e.lin_acc_world, *e.vel_world, e.speed))
 
     def latest_time(self) -> float:
-        return max((s.t[s.n - 1] for s in self.series.values() if s.n), default=0.0)
+        with self.lock:
+            return max((s.t[s.n - 1] for s in self.series.values() if s.n), default=0.0)

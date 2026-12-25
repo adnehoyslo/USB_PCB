@@ -15,12 +15,15 @@ from PySide6 import QtCore, QtWidgets
 
 from . import protocol as p
 from .model import DataModel
+from .reader import Reader
 from .scene3d import Scene3D
 from .sources import SerialSource, SimulatorSource, available_ports
 
+sys.setswitchinterval(0.001)   # lesetråden skal få slippe til raskt selv om GUI-tråden tegner
 pg.setConfigOptions(antialias=True)  # glatte linjer (uten dette tegnes kurvene med pikselhakk)
 
-MIN_DRAW_INTERVAL_S = 0.05      # maks 20 bilder/s
+MIN_DRAW_INTERVAL_S = 0.05      # grafer/tall: maks 20 bilder/s
+SCENE_INTERVAL_MS = 8           # 3D-modellen tegnes uavhengig av grafene, opptil ca. 120 bilder/s (begrenses av skjermen)
 MAX_DRAW_INTERVAL_S = 0.5       # tregeste tegnetakt når PC-en henger etter
 SIMULATOR = "Simulator"
 COLORS = ["#6cb6ff", "#ff9e64", "#7ee787", "#d2a8ff", "#ffa657", "#79c0ff"]
@@ -125,24 +128,41 @@ class EstimatePage(QtWidgets.QWidget):
         top.addLayout(side, 2)
         outer.addLayout(top, 3)
 
-        row = QtWidgets.QHBoxLayout()
+        self.plots_box = QtWidgets.QCheckBox("Vis grafer under 3D-modellen (tyngre, kan gi små hakk i 3D)")
+        outer.addWidget(self.plots_box)
+        self.plot_row = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self.plot_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.plot_row.setVisible(False)
+        self.plots_box.toggled.connect(self.plot_row.setVisible)
         c = COLORS
         self.plot_ang, self.cur_ang = make_plot("Orientering", "°", ["Roll", "Pitch", "Yaw"], c[:3])
         self.plot_la, self.cur_la = make_plot("Lineær akselerasjon (verden)", "m/s²", ["x", "y", "z"], c[:3])
         self.plot_vel, self.cur_vel = make_plot("Fart", "m/s", ["x", "y", "z", "|v|"], [c[0], c[1], c[2], "#ffffff"])
         for w in (self.plot_ang, self.plot_la, self.plot_vel):
+            w.setAntialiasing(False)           # små grafer her; hold GUI-tråden fri til 3D-modellen
+        for w in (self.plot_ang, self.plot_la, self.plot_vel):
             row.addWidget(w)
-        outer.addLayout(row, 2)
+        outer.addWidget(self.plot_row, 2)
+
+    def update_scene(self, model: DataModel) -> None:
+        """Rask vei (kalles fra egen timer): bare 3D-modellen, med siste estimat og ekstrapolering til nå."""
+        e = model.estimate
+        t_rx = model.last_rx.get("imu")
+        if e is None or t_rx is None or time.monotonic() - t_rx > STALE_AFTER_S:
+            return
+        self.scene.set_state(e.quat, e.axis_world, e.rate_dps, e.vel_world, e.omega_dps, t_rx)
 
     def update_view(self, model: DataModel, window: float) -> None:
-        e = model.estimate
-        fresh = "imu" in model.last_rx and time.monotonic() - model.last_rx["imu"] < STALE_AFTER_S
+        with model.lock:
+            e = model.estimate
+            fresh = "imu" in model.last_rx and time.monotonic() - model.last_rx["imu"] < STALE_AFTER_S
+            t, y = model.est_series.window(window)
         if e is None or not fresh:
             for v in self.vals:
                 v.setText("–")
             self.still_label.setText("Slå på IMU-strømmen for å se estimatet.")
         else:
-            self.scene.set_state(e.quat, e.axis_world, e.rate_dps, e.vel_world)
             ax = e.axis_world
             self.vals[0].setText(f"{e.roll_deg:+.1f}")
             self.vals[1].setText(f"{e.pitch_deg:+.1f}")
@@ -153,7 +173,10 @@ class EstimatePage(QtWidgets.QWidget):
             self.vals[6].setText(f"{e.speed:.2f}")
             self.vals[7].setText(f"({e.gyro_bias_dps[0]:+.2f} {e.gyro_bias_dps[1]:+.2f} {e.gyro_bias_dps[2]:+.2f})")
             self.still_label.setText("Kortet ligger i ro (fart nullstilles)" if e.stationary else "Kortet beveger seg")
-        t, y = model.est_series.window(window)
+        if not self.plot_row.isVisible():
+            return
+        stride = max(1, len(t) // 400)          # maks ca. 400 punkter per kurve: tegningen er det dyre, ikke dataene
+        t, y = t[::stride], y[:, ::stride]
         for k in range(3):
             self.cur_ang[k].setData(t, y[k])
             self.cur_la[k].setData(t, y[3 + k])
@@ -170,10 +193,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("USB_PCB datavisning")
         self.resize(1300, 850)
         self.model = DataModel()
-        self.parser = p.PacketParser()
-        self.source = None
+        self.reader: Reader | None = None
         self.sim_drop, self.sim_corrupt = sim_drop, sim_corrupt
-        self.bytes_total = 0
         self._rate_t = time.monotonic()
         self._rate_bytes = 0
         self._rate_text = "0 kB/s"
@@ -272,11 +293,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(10)               # data leses ofte, tegning begrenses i tick()
+        self.timer.start(10)               # grafer/tall/status; tegningen begrenses i tick()
         self._last_draw = 0.0
+        self._last_est_draw = 0.0
         self._draw_interval = MIN_DRAW_INTERVAL_S
         self._prev_tick = None
         self._avg_period = 0.01
+        # 3D-modellen har egen rask timer, uavhengig av de tunge grafene (lesing skjer i egen tråd)
+        self.scene_timer = QtCore.QTimer(self)
+        self.scene_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.scene_timer.timeout.connect(self.scene_tick)
+        self.scene_timer.start(SCENE_INTERVAL_MS)
 
     # --- Tilkobling ---
     def refresh_ports(self) -> None:
@@ -288,17 +315,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.port_box.setCurrentIndex(idx)
 
     def toggle_connection(self) -> None:
-        if self.source is not None:
+        if self.reader is not None:
             self.disconnect_source()
             return
         name = self.port_box.currentText()
         try:
-            self.source = SimulatorSource(self.sim_drop, self.sim_corrupt) if name == SIMULATOR else SerialSource(name)
+            source = SimulatorSource(self.sim_drop, self.sim_corrupt) if name == SIMULATOR else SerialSource(name)
         except Exception as e:  # noqa: BLE001 - vis feilen til brukeren
             QtWidgets.QMessageBox.warning(self, "Tilkobling feilet", str(e))
             return
-        self.parser = p.PacketParser()
         self.model.reset()
+        self.reader = Reader(source, self.model)
+        self._rate_bytes0 = 0
+        self.reader.start()
         self.connect_btn.setText("Koble fra")
         self.port_box.setEnabled(False)
         for b in self.stream_btns.values():
@@ -306,13 +335,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.write(p.build_command(p.CMD_GET_STATUS, 0))
 
     def disconnect_source(self) -> None:
-        if self.source:
+        if self.reader:
             try:
                 self.write(p.build_command(p.CMD_SET_STREAMS, 0))
-                self.source.close()
             except Exception:  # noqa: BLE001
                 pass
-        self.source = None
+            self.reader.stop()
+            try:
+                self.reader.source.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.reader = None
         self.record_btn.setChecked(False)
         self.connect_btn.setText("Koble til")
         self.port_box.setEnabled(True)
@@ -323,10 +356,10 @@ class MainWindow(QtWidgets.QMainWindow):
             b.blockSignals(False)
 
     def write(self, data: bytes) -> None:
-        if self.source is None:
+        if self.reader is None:
             return
         try:
-            self.source.write(data)
+            self.reader.write(data)
         except Exception as e:  # noqa: BLE001
             self.status.setText(f"Skrivefeil: {e}")
             self.disconnect_source()
@@ -336,8 +369,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.write(p.build_command(p.CMD_SET_STREAMS, mask))
 
     def set_smooth(self, on: bool) -> None:
-        pages = [self.plot_acc, self.plot_gyr, self.plot_vi, self.plot_ti, self.plot_v, self.plot_pw, self.plot_temp,
-                 self.estimate_page.plot_ang, self.estimate_page.plot_la, self.estimate_page.plot_vel]
+        pages = [self.plot_acc, self.plot_gyr, self.plot_vi, self.plot_ti, self.plot_v, self.plot_pw, self.plot_temp]
         for w in pages:
             w.setAntialiasing(on)
 
@@ -349,21 +381,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # --- Hovedløkke ---
     def tick(self) -> None:
-        if self.source is not None:
-            try:
-                data = self.source.read()
-            except Exception as e:  # noqa: BLE001
-                self.status.setText(f"Lesefeil: {e}")
-                self.disconnect_source()
-                return
-            self.bytes_total += len(data)
-            self._rate_bytes += len(data)
-            for pkt in self.parser.feed(data):
-                self.model.handle(pkt)
+        if self.reader is not None and self.reader.error:
+            self.status.setText(self.reader.error)
+            self.disconnect_source()
+            return
         now = time.monotonic()
-        if now - self._rate_t >= 1.0:
-            self._rate_text = f"{self._rate_bytes / (now - self._rate_t) / 1000:.1f} kB/s"
-            self._rate_bytes = 0
+        if self.reader is not None and now - self._rate_t >= 1.0:
+            total = self.reader.bytes_total
+            self._rate_text = f"{(total - self._rate_bytes0) / (now - self._rate_t) / 1000:.1f} kB/s"
+            self._rate_bytes0 = total
             self._rate_t = now
         # Selvjusterende tegnetakt: hvis timeren ikke får kjørt hvert 10. ms, er GUI-tråden overbelastet av tegning.
         # Da tegnes det sjeldnere, slik at dataene fortsatt leses jevnt og grafene aldri henger flere sekunder etter.
@@ -383,36 +409,44 @@ class MainWindow(QtWidgets.QMainWindow):
         elif page == 1:
             self.numbers.update_values(self.model)
         else:
-            self.estimate_page.update_view(self.model, self.window_spin.value())
+            # estimat-grafene er tunge å tegne: bare ca. 8 ganger i sekundet (3D-modellen går på egen timer)
+            if now - self._last_est_draw >= (0.25 if self.estimate_page.plot_row.isVisible() else 0.1):
+                self._last_est_draw = now
+                self.estimate_page.update_view(self.model, self.window_spin.value())
         self.update_status()
+
+    def scene_tick(self) -> None:
+        if self.stack.currentIndex() == 2 and self.reader is not None:
+            self.estimate_page.update_scene(self.model)
 
     def update_plots(self) -> None:
         win = self.window_spin.value()
-        t, y = self.model.series["imu"].window(win)
+        with self.model.lock:
+            t, y = self.model.series["imu"].window(win)
+            tv, yv = self.model.series["vbus"].window(win)
+            tt, yt = self.model.series["trimmer"].window(win)
+            tm, ym = self.model.series["temp"].window(win)
         for k in range(3):
             self.cur_acc[k].setData(t, y[k])
             self.cur_gyr[k].setData(t, y[3 + k])
-        tv, yv = self.model.series["vbus"].window(win)
-        tt, yt = self.model.series["trimmer"].window(win)
         self.cur_v[0].setData(tv, yv[0])
         self.cur_vi[0].setData(tv, yv[1])
         self.cur_pw[0].setData(tv, yv[2])
         self.cur_v[1].setData(tt, yt[0])
         self.cur_ti[0].setData(tt, yt[1])
         self.cur_pw[1].setData(tt, yt[2])
-        tm, ym = self.model.series["temp"].window(win)
         self.cur_temp[0].setData(tm, ym[0])
         tmax = self.model.latest_time()
         self.plot_acc.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)
         self.plot_temp.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)  # bred plott: sett eksplisitt
 
     def update_status(self) -> None:
-        if self.source is None:
+        if self.reader is None:
             return
         m = self.model
         names = {p.TYPE_IMU: "IMU", p.TYPE_VBUS: "VBUS", p.TYPE_TRIMMER: "Trimmer"}
         parts = [f"{n}: {m.received[t]} mottatt / {m.lost[t]} tapt" for t, n in names.items()]
-        text = " | ".join(parts) + f" | CRC-feil: {self.parser.crc_errors} | {self._rate_text} | {1 / self._draw_interval:.0f} bilder/s"
+        text = " | ".join(parts) + f" | CRC-feil: {self.reader.parser.crc_errors} | {self._rate_text} | {1 / self._draw_interval:.0f} bilder/s"
         if m.mcu_status is not None:
             st = m.mcu_status
             sd = "FEIL" if st["sd_error"] else ("logger" if st["sd_open"] else "av")

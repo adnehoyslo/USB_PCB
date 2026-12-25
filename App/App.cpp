@@ -97,11 +97,14 @@ extern "C" void App_Loop(void)
     const uint32_t now = HAL_GetTick();
     Protocol::Streamer& streamer = Link_Streamer();
 
-    // IMU: 50 samples er klare (hvert 100 ms ved 500 Hz). DMA fyller bufferen i bakgrunnen.
+    // IMU: hvert sample sendes videre med en gang det er lest (ingen batching, ca. 2 ms mellom samples ved 500 Hz).
     // TIM7 gir 500 Hz (prescaler 959, periode 199 ved 96 MHz); BMI270 går på 800 Hz, så hver lesing gir ferske data.
-    if (IMU.IsBufferReady()) {
-        const auto& buf = IMU.GetReadyBuffer();
-        streamer.pushImuBatch(buf.data(), 50, IMU.GetReadyTickMs(), IMU_SAMPLE_PERIOD_MS);
+    {
+        uint8_t sample[12];
+        uint32_t sampleTickMs;
+        for (int n = 0; n < 32 && IMU.PopSample(sample, sampleTickMs); ++n) {
+            streamer.pushImuBatch(sample, 1, sampleTickMs, IMU_SAMPLE_PERIOD_MS);
+        }
     }
 
     // Temperatur: ca. 1 Hz. TIM7 stoppes et øyeblikk så en DMA-lesing ikke starter midt i den blokkerende lesingen.

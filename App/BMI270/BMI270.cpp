@@ -524,43 +524,32 @@ void BMI270::StartDataPerformance(){
 }
 
 void BMI270::OnSampleComplete(){
-    
-    sampleCount++;
-    if (sampleCount >= 50) {
-        bufferIndexToSend = activeBufferIndex;
-        activeBufferIndex = (activeBufferIndex == 0) ? 1 : 0;
-        sampleCount = 0;
-        bufferReadyTickMs = HAL_GetTick();
-        bufferReadyToSend = true; 
-    }   
-    
+    ringTickMs[head % RING_SAMPLES] = HAL_GetTick();
+    head = head + 1;   // publiseres etter at data og tid er skrevet
 }
 
 HAL_StatusTypeDef BMI270::StartIMUReadDMA(){
-    uint8_t* buff_addr;
-    if (activeBufferIndex == 0) {
-        buff_addr = BufferA.data() + 12*sampleCount;
-    }
-    else {
-        buff_addr = BufferB.data() + 12*sampleCount;
-    }
+    uint8_t* buff_addr = ring.data() + 12 * (head % RING_SAMPLES);
     return HAL_I2C_Mem_Read_DMA(&hi2c2, Device_Address_Raw, static_cast<uint16_t>(BMI270_Registers::ACC_DATA_START), I2C_MEMADD_SIZE_8BIT, buff_addr, 12);
 }
 
-bool BMI270::IsBufferReady() {
-    bool temp_bool = bufferReadyToSend;
-    bufferReadyToSend = false;
-    return temp_bool;
+bool BMI270::PopSample(uint8_t* out12, uint32_t& tickMs) {
+    const uint32_t h = head;
+    uint32_t avail = h - tail;
+    if (avail == 0) return false;
+    // Hvis hovedløkken ble stående for lenge er de eldste overskrevet (og neste slot er under skriving): hopp over dem
+    if (avail > RING_SAMPLES - 2) {
+        const uint32_t drop = avail - (RING_SAMPLES - 2);
+        overrunCount += drop;
+        tail += drop;
+    }
+    const uint32_t idx = tail % RING_SAMPLES;
+    for (int k = 0; k < 12; ++k) out12[k] = ring[12 * idx + k];
+    tickMs = ringTickMs[idx];
+    tail++;
+    return true;
 }
 
-std::array<uint8_t, 600>& BMI270::GetReadyBuffer() {
-    if (bufferIndexToSend == 0) {
-        return BufferA;
-    }
-    else {
-        return BufferB;
-    }
-}
 bool BMI270::ReadTemperatureRaw(int16_t& raw) {
     // Vent til en eventuell pågående DMA-lesing er ferdig (tar < 1 ms)
     const uint32_t start = HAL_GetTick();

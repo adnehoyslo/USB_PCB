@@ -27,11 +27,11 @@ class SerialSource:
         if serial is None:
             raise RuntimeError("pyserial er ikke installert (pip install pyserial)")
         # USB CDC ignorerer baudrate, men pyserial krever en verdi.
-        self._ser = serial.Serial(port, baud, timeout=0, write_timeout=1)
+        self._ser = serial.Serial(port, baud, timeout=0.002, write_timeout=1)
 
     def read(self) -> bytes:
-        n = self._ser.in_waiting
-        return self._ser.read(n) if n else b""
+        # Blokkerer maks 2 ms og returnerer så snart første byte kommer (lesetråden bruker dette i stedet for polling)
+        return self._ser.read(max(1, self._ser.in_waiting))
 
     def write(self, data: bytes) -> None:
         self._ser.write(data)
