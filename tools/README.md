@@ -29,3 +29,11 @@ Se `App/Protocol/Packet.hpp` (kilden) og `tools/pc_app/protocol.py` (må holdes 
 Slå på «SD-logging» i GUI-et: kortet skriver de samme pakkene som sendes over USB til `LOGnnn.BIN` (ny fil for hver gang).
 Gjør filen om til CSV: `python3 decode_log.py LOG001.BIN`.
 Vertstest av logikken (uten kort): `g++ -std=c++17 -Ihost_test/stubs -I../App/Protocol -I../App/SD_CARD host_test/sd_test.cpp ../App/SD_CARD/SD_CARD.cpp ../App/Protocol/Packet.cpp ../App/Protocol/Streamer.cpp -o /tmp/sdtest && /tmp/sdtest`
+
+## Plotte loggfiler fra SD-kortet
+```
+cd tools
+python3 -m pc_app.log_viewer LOG001.BIN     # eller uten argument: filvelger / dra filen inn i vinduet
+```
+Zoom med musehjulet, dra for å panorere, «Vis hele» nullstiller. Alle grafer deler tidsakse. Avkuttede filer
+(kort trukket ut midt i skriving) leses så langt de går; tapte pakker og CRC-feil vises øverst.

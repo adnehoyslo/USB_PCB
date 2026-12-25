@@ -44,8 +44,9 @@ STREAM_NAMES = {p.TYPE_IMU: "imu", p.TYPE_VBUS: "vbus", p.TYPE_TRIMMER: "trimmer
 
 
 class DataModel:
-    def __init__(self) -> None:
-        self.series = {"imu": Series(6), "vbus": Series(3), "trimmer": Series(3), "temp": Series(1, 5000)}
+    def __init__(self, capacity: int = 60000) -> None:
+        self.series = {"imu": Series(6, capacity), "vbus": Series(3, capacity), "trimmer": Series(3, capacity),
+                       "temp": Series(1, min(capacity, 5000))}
         self.latest: dict[str, tuple] = {}          # siste verdi per strøm (til tallvisning)
         self.last_rx: dict[str, float] = {}         # tidspunkt (monotonic) for siste pakke per strøm
         self.received = {t: 0 for t in STREAM_NAMES}
