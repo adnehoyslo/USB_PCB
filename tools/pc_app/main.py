@@ -15,6 +15,7 @@ from PySide6 import QtCore, QtWidgets
 
 from . import protocol as p
 from .model import DataModel
+from .scene3d import Scene3D
 from .sources import SerialSource, SimulatorSource, available_ports
 
 pg.setConfigOptions(antialias=True)  # glatte linjer (uten dette tegnes kurvene med pikselhakk)
@@ -29,6 +30,7 @@ def make_plot(title: str, unit: str, names: list[str], colors: list[str]) -> tup
     w.setTitle(title, color="#c9d1d9", size="11pt")
     w.showGrid(x=True, y=True, alpha=0.2)
     w.setLabel("left", unit)
+    w.getAxis("left").enableAutoSIPrefix(False)   # ikke «(x0.001)» på aksene
     w.setLabel("bottom", "tid", units="s")
     w.enableAutoRange(axis="x", enable=False)  # x styres av vindusinnstillingen
     w.addLegend(offset=(5, 5))
@@ -80,6 +82,84 @@ class NumbersPage(QtWidgets.QWidget):
                 val.setText(f"{v[ch]:+.{dec}f}")
 
 
+class EstimatePage(QtWidgets.QWidget):
+    """3D-visning av kortet + estimerte størrelser (orientering, rotasjonsakse, lineær akselerasjon, fart)."""
+
+    READOUTS = [("Roll", "°"), ("Pitch", "°"), ("Yaw (relativ)", "°"), ("Vinkelhastighet", "°/s"),
+                ("Rotasjonsakse (verden)", ""), ("Lin. akselerasjon", "m/s²"), ("Fart", "m/s"), ("Gyro-bias", "°/s")]
+
+    def __init__(self, reset_cb) -> None:
+        super().__init__()
+        self.setStyleSheet("QLabel#val { font-family: Consolas, monospace; font-size: 14pt; color: #6cb6ff; }")
+        outer = QtWidgets.QVBoxLayout(self)
+        top = QtWidgets.QHBoxLayout()
+        self.scene = Scene3D()
+        top.addWidget(self.scene, 3)
+        side = QtWidgets.QVBoxLayout()
+        grid = QtWidgets.QGridLayout()
+        self.vals: list[QtWidgets.QLabel] = []
+        for r, (name, unit) in enumerate(self.READOUTS):
+            grid.addWidget(QtWidgets.QLabel(name), r, 0)
+            v = QtWidgets.QLabel("–")
+            v.setObjectName("val")
+            v.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            grid.addWidget(v, r, 1)
+            grid.addWidget(QtWidgets.QLabel(unit), r, 2)
+            self.vals.append(v)
+        side.addLayout(grid)
+        self.still_label = QtWidgets.QLabel("")
+        side.addWidget(self.still_label)
+        btn = QtWidgets.QPushButton("Nullstill estimat (yaw = 0, fart = 0)")
+        btn.clicked.connect(reset_cb)
+        side.addWidget(btn)
+        note = QtWidgets.QLabel("Yaw har ingen absolutt referanse og driver sakte. Fart nullstilles hver gang kortet "
+                                "ligger i ro; mellom hvileøyeblikk er den bare pålitelig over korte bevegelser.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #8b949e;")
+        side.addWidget(note)
+        side.addStretch(1)
+        top.addLayout(side, 2)
+        outer.addLayout(top, 3)
+
+        row = QtWidgets.QHBoxLayout()
+        c = COLORS
+        self.plot_ang, self.cur_ang = make_plot("Orientering", "°", ["Roll", "Pitch", "Yaw"], c[:3])
+        self.plot_la, self.cur_la = make_plot("Lineær akselerasjon (verden)", "m/s²", ["x", "y", "z"], c[:3])
+        self.plot_vel, self.cur_vel = make_plot("Fart", "m/s", ["x", "y", "z", "|v|"], [c[0], c[1], c[2], "#ffffff"])
+        for w in (self.plot_ang, self.plot_la, self.plot_vel):
+            row.addWidget(w)
+        outer.addLayout(row, 2)
+
+    def update_view(self, model: DataModel, window: float) -> None:
+        e = model.estimate
+        fresh = "imu" in model.last_rx and time.monotonic() - model.last_rx["imu"] < STALE_AFTER_S
+        if e is None or not fresh:
+            for v in self.vals:
+                v.setText("–")
+            self.still_label.setText("Slå på IMU-strømmen for å se estimatet.")
+        else:
+            self.scene.set_state(e.quat, e.axis_world, e.rate_dps, e.vel_world)
+            ax = e.axis_world
+            self.vals[0].setText(f"{e.roll_deg:+.1f}")
+            self.vals[1].setText(f"{e.pitch_deg:+.1f}")
+            self.vals[2].setText(f"{e.yaw_deg:+.1f}")
+            self.vals[3].setText(f"{e.rate_dps:.1f}")
+            self.vals[4].setText(f"({ax[0]:+.2f} {ax[1]:+.2f} {ax[2]:+.2f})" if e.rate_dps > 3 else "–")
+            self.vals[5].setText(f"{math.sqrt(sum(x * x for x in e.lin_acc_world)):.2f}")
+            self.vals[6].setText(f"{e.speed:.2f}")
+            self.vals[7].setText(f"({e.gyro_bias_dps[0]:+.2f} {e.gyro_bias_dps[1]:+.2f} {e.gyro_bias_dps[2]:+.2f})")
+            self.still_label.setText("Kortet ligger i ro (fart nullstilles)" if e.stationary else "Kortet beveger seg")
+        t, y = model.est_series.window(window)
+        for k in range(3):
+            self.cur_ang[k].setData(t, y[k])
+            self.cur_la[k].setData(t, y[3 + k])
+            self.cur_vel[k].setData(t, y[6 + k])
+        self.cur_vel[3].setData(t, y[9])
+        if len(t):
+            for w in (self.plot_ang, self.plot_la, self.plot_vel):
+                w.setXRange(max(0.0, t[-1] - window), max(window, t[-1]), padding=0)
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, source_name: str | None = None, sim_drop: float = 0.0, sim_corrupt: float = 0.0) -> None:
         super().__init__()
@@ -111,12 +191,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clear_btn = QtWidgets.QPushButton("Nullstill grafer")
         self.record_btn = QtWidgets.QPushButton("Ta opp til CSV")
         self.record_btn.setCheckable(True)
-        self.view_btn = QtWidgets.QPushButton("Vis tall")
-        self.view_btn.setCheckable(True)
+        self.view_box = QtWidgets.QComboBox()
+        self.view_box.addItems(["Grafer", "Tall", "3D og estimat"])
         for wdg in (QtWidgets.QLabel("Port:"), self.port_box, self.refresh_btn, self.connect_btn):
             top.addWidget(wdg)
         top.addStretch(1)
-        for wdg in (self.view_btn, self.window_spin, self.clear_btn, self.record_btn):
+        for wdg in (QtWidgets.QLabel("Visning:"), self.view_box, self.window_spin, self.clear_btn, self.record_btn):
             top.addWidget(wdg)
         root.addLayout(top)
 
@@ -162,6 +242,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stack = QtWidgets.QStackedWidget()
         self.stack.addWidget(page_plots)
         self.stack.addWidget(self.numbers)
+        self.estimate_page = EstimatePage(self.model.reset_estimator)
+        self.stack.addWidget(self.estimate_page)
         root.addWidget(self.stack, 1)
 
         # --- Statuslinje ---
@@ -172,7 +254,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.connect_btn.clicked.connect(self.toggle_connection)
         self.clear_btn.clicked.connect(self.model.reset)
         self.record_btn.toggled.connect(self.toggle_recording)
-        self.view_btn.toggled.connect(self.toggle_view)
+        self.view_box.currentIndexChanged.connect(self.stack.setCurrentIndex)
         self.refresh_ports()
         if source_name:
             idx = self.port_box.findText(source_name)
@@ -241,10 +323,6 @@ class MainWindow(QtWidgets.QMainWindow):
         mask = sum(bit for bit, b in self.stream_btns.items() if b.isChecked())
         self.write(p.build_command(p.CMD_SET_STREAMS, mask))
 
-    def toggle_view(self, numbers: bool) -> None:
-        self.stack.setCurrentIndex(1 if numbers else 0)
-        self.view_btn.setText("Vis grafer" if numbers else "Vis tall")
-
     def toggle_recording(self, on: bool) -> None:
         if on:
             self.status.setText(f"Tar opp til {self.model.start_recording()}")
@@ -269,10 +347,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self._rate_text = f"{self._rate_bytes / (now - self._rate_t) / 1000:.1f} kB/s"
             self._rate_bytes = 0
             self._rate_t = now
-        if self.stack.currentIndex() == 0:
+        page = self.stack.currentIndex()
+        if page == 0:
             self.update_plots()
-        else:
+        elif page == 1:
             self.numbers.update_values(self.model)
+        else:
+            self.estimate_page.update_view(self.model, self.window_spin.value())
         self.update_status()
 
     def update_plots(self) -> None:
@@ -321,7 +402,7 @@ def main() -> int:
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: sannsynlighet for tapt pakke")
     ap.add_argument("--sim-corrupt", type=float, default=0.0, help="simulator: sannsynlighet for korrupt pakke")
     ap.add_argument("--autostart", action="store_true", help="slå på alle strømmer ved tilkobling")
-    ap.add_argument("--numbers", action="store_true", help="start i tallvisning")
+    ap.add_argument("--view", choices=["grafer", "tall", "3d"], default="grafer", help="startvisning")
     ap.add_argument("--screenshot", help="lagre skjermbilde til fil og avslutt (til testing)")
     ap.add_argument("--screenshot-after", type=float, default=4.0, help="sekunder før skjermbilde")
     args = ap.parse_args()
@@ -332,8 +413,7 @@ def main() -> int:
         for b in win.stream_btns.values():
             if b.isEnabled():
                 b.setChecked(True)
-    if args.numbers:
-        win.view_btn.setChecked(True)
+    win.view_box.setCurrentIndex({"grafer": 0, "tall": 1, "3d": 2}[args.view])
     win.show()
     if args.screenshot:
         def grab() -> None:

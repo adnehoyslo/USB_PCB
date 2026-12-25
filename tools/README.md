@@ -37,3 +37,15 @@ python3 -m pc_app.log_viewer LOG001.BIN     # eller uten argument: filvelger / d
 ```
 Zoom med musehjulet, dra for å panorere, «Vis hele» nullstiller. Alle grafer deler tidsakse. Avkuttede filer
 (kort trukket ut midt i skriving) leses så langt de går; tapte pakker og CRC-feil vises øverst.
+
+## Estimat og 3D (visning «3D og estimat»)
+Regnes på PC fra IMU-strømmen (`pc_app/estimator.py`), ikke på mikrokontrolleren:
+- **Orientering** (roll, pitch, yaw): kalmanfilter (MEKF) med gyro-bias som tilstand. Tyngdekraften retter roll/pitch;
+  yaw har ingen absolutt referanse (ingen magnetometer) og er relativ til start.
+- **Rotasjonsakse og vinkelhastighet** fra bias-korrigert gyro.
+- **Lineær akselerasjon** = akselerasjon uten tyngdekraft, i verdensrammen (z oppover).
+- **Fart**: integrert lineær akselerasjon, med «fart = 0» når kortet ligger i ro (ZUPT). Driver ellers raskt:
+  1° tiltfeil gir ca. 0,17 m/s² feil. Posisjon beregnes bevisst ikke.
+Kortet må ligge i ro de første sekundene etter tilkobling, så filteret finner gyro-bias.
+Tuning ligger i `EstimatorConfig`; 3D-modellens mål og akse-kobling i `scene3d.py` (`BOARD_*`, `AXIS_MAP`).
+Test mot fysisk simulert bevegelse: `python3 -m unittest pc_app.test_estimator pc_app.test_model_estimate`.

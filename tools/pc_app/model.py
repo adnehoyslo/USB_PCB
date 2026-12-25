@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from . import protocol as p
+from .estimator import EstimatorConfig, MotionEstimator
 from .recorder import Recorder
 
 
@@ -47,6 +48,10 @@ class DataModel:
     def __init__(self, capacity: int = 60000) -> None:
         self.series = {"imu": Series(6, capacity), "vbus": Series(3, capacity), "trimmer": Series(3, capacity),
                        "temp": Series(1, min(capacity, 5000))}
+        # Estimat (orientering, lineær akselerasjon, fart) beregnet på PC fra IMU-strømmen
+        self.estimator = MotionEstimator(EstimatorConfig(nominal_dt=p.IMU_DT_S))
+        self.estimate = None
+        self.est_series = Series(10, capacity)   # roll, pitch, yaw, ax, ay, az, vx, vy, vz, fart
         self.latest: dict[str, tuple] = {}          # siste verdi per strøm (til tallvisning)
         self.last_rx: dict[str, float] = {}         # tidspunkt (monotonic) for siste pakke per strøm
         self.received = {t: 0 for t in STREAM_NAMES}
@@ -63,9 +68,15 @@ class DataModel:
             self.received[t] = 0
             self.lost[t] = 0
         self._last_seq.clear()
+        self.reset_estimator()
+        self.est_series.clear()
         self.latest.clear()
         self.last_rx.clear()
         self.t0_ms = None
+
+    def reset_estimator(self) -> None:
+        self.estimator.reset()
+        self.estimate = None
 
     def start_recording(self, base_dir: str = "recordings") -> str:
         self.stop_recording()
@@ -85,8 +96,10 @@ class DataModel:
             return
         # Tapte pakker: SEQ er 8-bit og teller per strøm
         last = self._last_seq.get(pkt.ptype)
+        gap = 0
         if last is not None:
-            self.lost[pkt.ptype] += (pkt.seq - last - 1) & 0xFF
+            gap = (pkt.seq - last - 1) & 0xFF
+            self.lost[pkt.ptype] += gap
         self._last_seq[pkt.ptype] = pkt.seq
         self.received[pkt.ptype] += 1
 
@@ -101,10 +114,20 @@ class DataModel:
         else:
             values = p.decode_power(pkt.ptype, pkt.payload)
         self.series[name].append(t, values)
+        if pkt.ptype == p.TYPE_IMU:
+            self._run_estimator(t, values, gap)
         self.latest[name] = values
         self.last_rx[name] = time.monotonic()
         if self.recorder:
             self.recorder.write(name, pkt.timestamp_ms, pkt.seq, values)
+
+    def _run_estimator(self, t: float, values: tuple, gap: int) -> None:
+        dt = p.IMU_DT_S * (gap + 1)        # tapte pakker = lengre steg
+        if dt > 0.1:                        # for langt hull til å integrere over: start estimatet på nytt
+            self.estimator.reset()
+        e = self.estimator.step(values[:3], values[3:6], dt)
+        self.estimate = e
+        self.est_series.append(t, (e.roll_deg, e.pitch_deg, e.yaw_deg, *e.lin_acc_world, *e.vel_world, e.speed))
 
     def latest_time(self) -> float:
         return max((s.t[s.n - 1] for s in self.series.values() if s.n), default=0.0)

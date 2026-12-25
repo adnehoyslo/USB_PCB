@@ -26,6 +26,9 @@ CMD_GET_STATUS = 0x02
 
 HEADER_SIZE = 7
 
+IMU_RATE_HZ = 500            # må samsvare med TIM7 i firmware (App.cpp: IMU_SAMPLE_PERIOD_MS)
+IMU_DT_S = 1.0 / IMU_RATE_HZ
+
 
 def crc8(data: bytes, crc: int = 0) -> int:
     for b in data:

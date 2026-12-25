@@ -5,6 +5,7 @@ import math
 import random
 import time
 
+from . import motion_model
 from . import protocol as p
 
 try:
@@ -96,14 +97,13 @@ class SimulatorSource:
         out.extend(pkt)
 
     def _imu_payload(self, t: float) -> bytes:
+        """Fysisk konsistent bevegelse (se motion_model): hvile, så en glatt flytting og vridning, osv."""
         g = p.ACC_LSB_PER_G
         n = lambda s: self._rng.gauss(0, s)
-        ax = 0.15 * math.sin(2 * math.pi * 0.5 * t) + n(0.01)
-        ay = 0.10 * math.sin(2 * math.pi * 0.3 * t + 1) + n(0.01)
-        az = 1.0 + 0.05 * math.sin(2 * math.pi * 1.1 * t) + n(0.01)
-        gx = 30 * math.sin(2 * math.pi * 0.2 * t) + n(0.5)
-        gy = 20 * math.cos(2 * math.pi * 0.35 * t) + n(0.5)
-        gz = 10 * math.sin(2 * math.pi * 0.1 * t) + n(0.5)
+        tr = motion_model.truth(t)
+        ax, ay, az = (float(tr["acc_g"][i]) + n(0.003) for i in range(3))
+        bias = motion_model.GYRO_BIAS_DPS
+        gx, gy, gz = (float(tr["gyro_dps"][i] + bias[i]) + n(0.12) for i in range(3))
         clamp = lambda v: max(-32768, min(32767, int(v)))
         return p.encode_imu((clamp(ax * g), clamp(ay * g), clamp(az * g),
                              clamp(gx * p.GYR_LSB_PER_DPS), clamp(gy * p.GYR_LSB_PER_DPS), clamp(gz * p.GYR_LSB_PER_DPS)))
