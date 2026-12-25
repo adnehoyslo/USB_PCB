@@ -17,6 +17,8 @@ from . import protocol as p
 from .model import DataModel
 from .sources import SerialSource, SimulatorSource, available_ports
 
+pg.setConfigOptions(antialias=True)  # glatte linjer (uten dette tegnes kurvene med pikselhakk)
+
 SIMULATOR = "Simulator"
 COLORS = ["#6cb6ff", "#ff9e64", "#7ee787", "#d2a8ff", "#ffa657", "#79c0ff"]
 BG = "#161b22"
