@@ -10,7 +10,9 @@ Kroppsaksene er sensorens (BMI270) X/Y/Z. Hvis sensoren ikke ligger parallelt me
 from __future__ import annotations
 
 import math
+import random
 import time
+from collections import deque
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -18,16 +20,34 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .estimator import quat_to_R
 
 BOARD_SIZE_MM = (50.0, 30.0, 1.6)    # lengde (X), bredde (Y), tykkelse (Z)
-# (navn, senter [mm] relativt kortets midte, størrelse [mm], farge)
+TOP_Z = BOARD_SIZE_MM[2] / 2
+# (navn, senter [mm] relativt kortets midte, størrelse [mm], farge). Grov skisse: juster til ekte kort ved behov.
 BOARD_PARTS = [
-    ("USB-C", (-22.5, 0.0, 2.4), (9.0, 8.5, 3.2), "#b0b7c3"),
-    ("microSD", (17.0, 0.0, 1.6), (14.0, 12.0, 1.6), "#4a4f57"),
-    ("IMU", (3.0, 6.0, 1.0), (3.0, 2.5, 0.8), "#222222"),
-    ("MCU", (-4.0, -3.0, 1.0), (7.0, 7.0, 1.0), "#222222"),
-]
+    ("USB-C", (-22.5, 0.0, 2.4), (9.0, 8.5, 3.2), "#b8c0cc"),
+    ("microSD", (17.0, 0.0, 1.6), (14.0, 12.0, 1.6), "#5a606a"),
+    ("IMU", (3.0, 6.0, 1.0), (3.0, 2.5, 0.8), "#1b1b1f"),
+    ("MCU", (-4.0, -3.0, 1.0), (7.0, 7.0, 1.0), "#1b1b1f"),
+    ("INA236 VBUS", (-14.0, 8.0, 1.0), (2.0, 2.0, 0.8), "#1b1b1f"),
+    ("INA236 trimmer", (-14.0, -8.0, 1.0), (2.0, 2.0, 0.8), "#1b1b1f"),
+    ("krystall", (-10.0, -9.5, 1.0), (3.2, 1.6, 0.8), "#c0c4cc"),
+    ("bryter 1", (-9.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
+    ("bryter 2", (-2.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
+    ("bryter 3", (5.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
+    ("LED1", (8.0, -11.0, 1.0), (1.6, 0.9, 0.5), "#8a3b3b"),
+    ("LED2", (10.5, -11.0, 1.0), (1.6, 0.9, 0.5), "#3b8a4a"),
+    ("LED3", (13.0, -11.0, 1.0), (1.6, 0.9, 0.5), "#3b5a8a"),
+] + [(f"pad{k}", (-14.0 + 2.2 * k, 14.0, 0.85), (1.2, 1.4, 0.1), "#d9b44a") for k in range(12)]
+LED2_POS = (10.5, -11.0, 1.4)
 # Sensor -> kort. Identitet = sensorens akser er parallelle med kortets (X langs lengden).
 AXIS_MAP = np.eye(3)
 
+# Spor og tekst på kortets overside (kortkoordinater i mm), tegnes flatt på kortet
+TRACES = [
+    [(-4, -3), (-4, -9), (-10, -9.5)], [(-4, 0), (3, 0), (3, 6)], [(0, -3), (8, -3), (8, -11)], [(0, -1), (10.5, -1), (10.5, -11)],
+    [(-7, -3), (-14, -3), (-14, -8)], [(-7, 0), (-14, 0), (-14, 8)], [(-2, 0.5), (-2, 11.5)], [(2, 1), (2, 6)],
+    [(4, -3), (13, -3), (13, -11)], [(-4, 0.5), (-9, 6), (-9, 11.5)], [(5, 0), (5, 11.5)], [(1, 0), (17, 0)],
+]
+HOLES = [(-23.0, 12.5), (23.0, 12.5), (-23.0, -12.5), (23.0, -12.5)]
 
 LIGHT = np.array([0.3, -0.4, 0.85]) / np.linalg.norm([0.3, -0.4, 0.85])
 MAX_EXTRAPOLATION_S = 0.04     # lengste tid vi gjetter frem i tid (hvis data uteblir, fryser modellen heller)
@@ -73,10 +93,36 @@ def _rodrigues(omega_rad: np.ndarray) -> np.ndarray:
     return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * (K @ K)
 
 
+TOP_FACE = 5          # indeks til kortets overside i flatelistene (boks 0, akse Z, positiv side)
+GROUND_Z = -22.0
+
+
+def _hull(points: np.ndarray) -> np.ndarray:
+    """Konveks innhylling (monotone chain) av 2D-punkter."""
+    pts = sorted(map(tuple, points))
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for q in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], q) <= 0:
+            lower.pop()
+        lower.append(q)
+    for q in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], q) <= 0:
+            upper.pop()
+        upper.append(q)
+    return np.array(lower[:-1] + upper[:-1])
+
+
+_BOARD_CORNERS = np.array([[sx * BOARD_SIZE_MM[0] / 2, sy * BOARD_SIZE_MM[1] / 2, sz * BOARD_SIZE_MM[2] / 2]
+                           for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
+
+
 class Scene3D(QtWidgets.QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setMinimumSize(380, 300)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self.azimuth = math.radians(-50)
         self.elevation = math.radians(25)
         self.zoom = 4.0                      # piksler per mm
@@ -87,8 +133,17 @@ class Scene3D(QtWidgets.QWidget):
         self.axis_world = np.array([0.0, 0.0, 1.0])
         self.rate_dps = 0.0
         self.vel_world = np.zeros(3)
+        self.show_trail = True
+        self.auto_orbit = False
+        self.sd_logging = False              # LED2 blinker som på kortet
+        self.hud = None                      # settes av cockpit-visningen
+        self._trail: deque = deque(maxlen=150)
+        self._trail_t = 0.0
         self._cam_key = None
         self._ground = []
+        self._bg_key = None
+        self._bg = None
+        self._last_paint = time.monotonic()
 
     # --- Tilstand inn ---
     def set_state(self, quat, axis_world, rate_dps: float, vel_world, omega_dps=None, t_rx: float | None = None) -> None:
@@ -128,6 +183,7 @@ class Scene3D(QtWidgets.QWidget):
 
     def mousePressEvent(self, e) -> None:  # noqa: N802
         self._drag = e.position()
+        self.setFocus()
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802
         if self._drag is None:
@@ -142,17 +198,134 @@ class Scene3D(QtWidgets.QWidget):
         self._drag = None
 
     def wheelEvent(self, e) -> None:  # noqa: N802
-        self.zoom = max(1.0, min(20.0, self.zoom * (1.1 if e.angleDelta().y() > 0 else 1 / 1.1)))
+        self.zoom = max(1.0, min(30.0, self.zoom * (1.1 if e.angleDelta().y() > 0 else 1 / 1.1)))
+        self.update()
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        k = e.key()
+        if k == QtCore.Qt.Key_A:
+            self.auto_orbit = not self.auto_orbit
+        elif k == QtCore.Qt.Key_T:
+            self.show_trail = not self.show_trail
+            self._trail.clear()
+        elif k == QtCore.Qt.Key_R:
+            self.azimuth, self.elevation, self.zoom = math.radians(-50), math.radians(25), 4.0
+        elif k == QtCore.Qt.Key_1:
+            self.azimuth, self.elevation = math.radians(-50), math.radians(25)
+        elif k == QtCore.Qt.Key_2:
+            self.azimuth, self.elevation = math.radians(-90), math.radians(85)   # ovenfra
+        elif k == QtCore.Qt.Key_3:
+            self.azimuth, self.elevation = math.radians(-90), math.radians(0)    # fra siden
+        else:
+            super().keyPressEvent(e)
+            return
         self.update()
 
     # --- Tegning ---
+    def _background(self, p) -> None:
+        key = (self.width(), self.height())
+        if key != self._bg_key:                     # gradient + stjernehimmel tegnes én gang per størrelse
+            pm = QtGui.QPixmap(*key)
+            q = QtGui.QPainter(pm)
+            g = QtGui.QLinearGradient(0, 0, 0, key[1])
+            g.setColorAt(0.0, QtGui.QColor("#04060d"))
+            g.setColorAt(0.65, QtGui.QColor("#0b1222"))
+            g.setColorAt(1.0, QtGui.QColor("#13213b"))
+            q.fillRect(0, 0, *key, g)
+            rng = random.Random(7)
+            for _ in range(160):
+                x, y = rng.uniform(0, key[0]), rng.uniform(0, key[1] * 0.85)
+                a = rng.randint(60, 200)
+                q.setPen(QtGui.QColor(190, 210, 255, a))
+                q.drawPoint(QtCore.QPointF(x, y))
+                if rng.random() < 0.08:
+                    q.drawPoint(QtCore.QPointF(x + 1, y))
+            q.end()
+            self._bg, self._bg_key = pm, key
+        p.drawPixmap(0, 0, self._bg)
+
+    def _draw_shadow(self, p, R, right, up) -> None:
+        w = _BOARD_CORNERS @ R.T
+        hull = _hull(w[:, :2])
+        pts = np.column_stack([hull, np.full(len(hull), GROUND_Z)])
+        sx, sy = self._proj(pts, right, up)
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(0, 0, 0, 110))
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(float(a), float(b)) for a, b in zip(sx, sy)]))
+
+    def _draw_trail(self, p, R, right, up) -> None:
+        now = time.monotonic()
+        if now - self._trail_t > 0.008:             # ca. 120 punkter/s
+            self._trail.append(R @ np.array([38.0, 0.0, 0.0]))
+            self._trail_t = now
+        n = len(self._trail)
+        if n < 2:
+            return
+        pts = np.array(self._trail)
+        sx, sy = self._proj(pts, right, up)
+        for k in range(1, n):
+            a = int(200 * (k / n) ** 1.5)
+            p.setPen(QtGui.QPen(QtGui.QColor(76, 201, 240, a), 2.0))
+            p.drawLine(QtCore.QPointF(sx[k - 1], sy[k - 1]), QtCore.QPointF(sx[k], sy[k]))
+
+    def _board_transform(self, R, right, up, z: float) -> QtGui.QTransform:
+        """Affin avbildning fra kortkoordinater (mm) til skjerm. (Ortografisk projeksjon er affin, så dekor blir eksakt.)"""
+        o = R @ np.array([0.0, 0.0, z])
+        ex, ey = R @ np.array([1.0, 0.0, 0.0]), R @ np.array([0.0, 1.0, 0.0])
+        ox, oy = self._proj(o, right, up)
+        z_ = self.zoom
+        return QtGui.QTransform(z_ * float(ex @ right), -z_ * float(ex @ up), z_ * float(ey @ right), -z_ * float(ey @ up),
+                                float(ox), float(oy))
+
+    def _draw_decals(self, p, R, right, up) -> None:
+        p.save()
+        p.setTransform(self._board_transform(R, right, up, TOP_Z + 0.01), True)
+        p.setPen(QtGui.QPen(QtGui.QColor(120, 220, 140, 120), 0.45, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        for line in TRACES:
+            p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in line]))
+        p.setPen(QtGui.QPen(QtGui.QColor(15, 40, 20), 0.2))
+        p.setBrush(QtGui.QColor(12, 18, 14))
+        for x, y in HOLES:
+            p.drawEllipse(QtCore.QPointF(x, y), 1.3, 1.3)
+        p.scale(0.1, -0.1)                              # tekst oppå kortet: y opp i kortkoordinater, så snu y
+        f = QtGui.QFont("Consolas")
+        f.setPixelSize(30)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QtGui.QColor(235, 240, 235, 210))
+        p.drawText(QtCore.QPointF(-110, -65), "USB_PCB")
+        f.setPixelSize(14)
+        f.setBold(False)
+        p.setFont(f)
+        p.drawText(QtCore.QPointF(-110, -45), "STM32G431")
+        p.restore()
+
+    def _draw_led_glow(self, p, R, right, up) -> None:
+        if not self.sd_logging or int(time.monotonic() * 4) % 2:        # blinker 2 Hz som USR_LED2
+            return
+        c = R @ np.array(LED2_POS)
+        x, y = self._proj(c, right, up)
+        g = QtGui.QRadialGradient(QtCore.QPointF(float(x), float(y)), 20)
+        g.setColorAt(0, QtGui.QColor(90, 255, 130, 200))
+        g.setColorAt(1, QtGui.QColor(90, 255, 130, 0))
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(g)
+        p.drawEllipse(QtCore.QPointF(float(x), float(y)), 20, 20)
+
     def paintEvent(self, _event) -> None:  # noqa: N802
+        now = time.monotonic()
+        if self.auto_orbit:
+            self.azimuth += 0.35 * (now - self._last_paint)
+        self._last_paint = now
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        p.fillRect(self.rect(), QtGui.QColor("#161b22"))
+        self._background(p)
         f, right, up = self._basis()
         R = self._current_R()
         self._draw_ground(p, right, up)
+        self._draw_shadow(p, R, right, up)
+        if self.show_trail:
+            self._draw_trail(p, R, right, up)
 
         # Alle flater på en gang: roter, kast de som vender bort, sorter bakfra og frem, skygg
         wc = _FACE_CORNERS @ R.T                       # (F,4,3)
@@ -161,30 +334,37 @@ class Scene3D(QtWidgets.QWidget):
         depth = wc[visible].mean(axis=1) @ f
         order = visible[np.argsort(-depth)]
         sx, sy = self._proj(wc[order], right, up)      # (V,4)
-        shade = 0.45 + 0.55 * np.maximum(0.0, wn[order] @ LIGHT)
+        shade = 0.42 + 0.58 * np.maximum(0.0, wn[order] @ LIGHT)
         rgb = np.clip(_FACE_COLORS[order] * shade[:, None], 0, 255).astype(int)
-        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 120), 1))
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 110), 1))
         for k in range(len(order)):
             poly = QtGui.QPolygonF([QtCore.QPointF(sx[k, j], sy[k, j]) for j in range(4)])
             p.setBrush(QtGui.QColor(int(rgb[k, 0]), int(rgb[k, 1]), int(rgb[k, 2])))
             p.drawPolygon(poly)
+            if order[k] == TOP_FACE:                   # dekor ligger på kortets overside, rett etter at den er tegnet
+                self._draw_decals(p, R, right, up)
+        self._draw_led_glow(p, R, right, up)
 
         self._draw_arrows(p, right, up, f, R)
-        p.setPen(QtGui.QColor("#8b949e"))
-        p.drawText(10, 18, "Dra for å rotere kameraet, hjul for zoom")
+        if self.hud is not None:
+            from .hud import draw_hud
+            draw_hud(p, self.width(), self.height(), self.hud)
+        else:
+            p.setPen(QtGui.QColor("#8b949e"))
+            p.drawText(10, 18, "Dra for å rotere kameraet, hjul for zoom")
         p.end()
 
     def _draw_ground(self, p, right, up) -> None:
         key = (self.azimuth, self.elevation, self.zoom, self.width(), self.height())
         if key != self._cam_key:                       # rutenettet avhenger bare av kameraet
-            z = -22.0
+            z = GROUND_Z
             lines = []
             for i in range(-4, 5):
                 for a, b in (((i * 15.0, -60.0, z), (i * 15.0, 60.0, z)), ((-60.0, i * 15.0, z), (60.0, i * 15.0, z))):
                     (x0, y0), (x1, y1) = (self._proj(np.array(q), right, up) for q in (a, b))
                     lines.append(QtCore.QLineF(float(x0), float(y0), float(x1), float(y1)))
             self._ground, self._cam_key = lines, key
-        p.setPen(QtGui.QPen(QtGui.QColor("#30363d"), 1))
+        p.setPen(QtGui.QPen(QtGui.QColor(60, 110, 170, 70), 1))
         p.drawLines(self._ground)
 
     def _arrow(self, p, start, end, color, right, up, f, width=2.0, label="") -> None:

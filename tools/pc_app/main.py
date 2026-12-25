@@ -17,6 +17,7 @@ from . import protocol as p
 from .model import DataModel
 from .reader import Reader
 from .scene3d import Scene3D
+import numpy as np
 from .sources import SerialSource, SimulatorSource, available_ports
 
 sys.setswitchinterval(0.001)   # lesetråden skal få slippe til raskt selv om GUI-tråden tegner
@@ -185,6 +186,70 @@ class EstimatePage(QtWidgets.QWidget):
                 w.setXRange(max(0.0, t[-1] - window), max(window, t[-1]), padding=0)
 
 
+class CockpitPage(QtWidgets.QWidget):
+    """Helskjerms 3D-visning med HUD: kortet i bevegelse, kunstig horisont, målere, strøm og sparklinjer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.scene = Scene3D()
+        self.scene.zoom = 6.5
+        self.scene.hud = {}
+        lay.addWidget(self.scene)
+        self._hist_t = 0.0
+        self._hist: tuple = (None, None)
+        self._rate_t = time.monotonic()
+        self._rate_n = 0
+        self._imu_hz = 0.0
+
+    def update_scene(self, model: DataModel, reader, rate_text: str) -> None:
+        now = time.monotonic()
+        with model.lock:
+            e = model.estimate
+            t_rx = model.last_rx.get("imu")
+            latest = dict(model.latest)
+            st = model.mcu_status
+            lost = sum(model.lost.values())
+            received = model.received[p.TYPE_IMU]
+        fresh = t_rx is not None and now - t_rx < STALE_AFTER_S
+        if now - self._rate_t >= 0.5:
+            self._imu_hz = (received - self._rate_n) / (now - self._rate_t)
+            self._rate_n, self._rate_t = received, now
+        if fresh and e is not None:
+            self.scene.set_state(e.quat, e.axis_world, e.rate_dps, e.vel_world, e.omega_dps, t_rx)
+        if now - self._hist_t > 0.05:                       # sparklinjer: 20 Hz er nok
+            self._hist_t = now
+            with model.lock:
+                t, y = model.series["imu"].window(4.0)
+            if len(t) > 10:
+                stride = max(1, len(t) // 220)
+                gyro = np.linalg.norm(y[3:6, ::stride], axis=0)
+                acc = np.linalg.norm(y[0:3, ::stride], axis=0)
+                self._hist = (gyro, acc)
+        d: dict = {"fresh": fresh, "imu_hz": self._imu_hz if fresh else 0.0, "lost": lost, "rate_kbs": rate_text,
+                   "gyro_hist": self._hist[0], "acc_hist": self._hist[1]}
+        sd = "–"
+        if st is not None:
+            sd = "FEIL" if st["sd_error"] else ("logger" if st["sd_open"] else "av")
+            self.scene.sd_logging = bool(st["sd_open"])
+        d["sd"] = sd
+        if e is not None:
+            ax = latest.get("imu")
+            d.update(roll=e.roll_deg, pitch=e.pitch_deg, yaw=e.yaw_deg, rate_dps=e.rate_dps, speed=e.speed,
+                     stationary=e.stationary)
+            if ax is not None:
+                d["acc_g"] = float(np.linalg.norm(np.array(ax[:3])))
+        if "temp" in latest:
+            d["temp"] = float(latest["temp"][0])
+        for key, name in (("vbus", "vbus"), ("trimmer", "trimmer")):
+            if key in latest:
+                v, ma, mw = latest[key]
+                d[name] = (v, ma, mw)
+        self.scene.hud = d
+        self.scene.update()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, source_name: str | None = None, sim_drop: float = 0.0, sim_corrupt: float = 0.0) -> None:
         super().__init__()
@@ -218,7 +283,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.record_btn = QtWidgets.QPushButton("Ta opp til CSV")
         self.record_btn.setCheckable(True)
         self.view_box = QtWidgets.QComboBox()
-        self.view_box.addItems(["Grafer", "Tall", "3D og estimat"])
+        self.view_box.addItems(["Grafer", "Tall", "3D og estimat", "Cockpit"])
         for wdg in (QtWidgets.QLabel("Port:"), self.port_box, self.refresh_btn, self.connect_btn):
             top.addWidget(wdg)
         top.addStretch(1)
@@ -267,6 +332,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stack.addWidget(self.numbers)
         self.estimate_page = EstimatePage(self.model.reset_estimator)
         self.stack.addWidget(self.estimate_page)
+        self.cockpit = CockpitPage()
+        self.stack.addWidget(self.cockpit)
         root.addWidget(self.stack, 1)
 
         # --- Statuslinje ---
@@ -407,8 +474,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_status()
 
     def scene_tick(self) -> None:
-        if self.stack.currentIndex() == 2 and self.reader is not None:
+        page = self.stack.currentIndex()
+        if page == 2 and self.reader is not None:
             self.estimate_page.update_scene(self.model)
+        elif page == 3:
+            self.cockpit.update_scene(self.model, self.reader, self._rate_text)
 
     def update_plots(self) -> None:
         win = self.window_spin.value()
@@ -459,7 +529,7 @@ def main() -> int:
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: sannsynlighet for tapt pakke")
     ap.add_argument("--sim-corrupt", type=float, default=0.0, help="simulator: sannsynlighet for korrupt pakke")
     ap.add_argument("--autostart", action="store_true", help="slå på alle strømmer ved tilkobling")
-    ap.add_argument("--view", choices=["grafer", "tall", "3d"], default="grafer", help="startvisning")
+    ap.add_argument("--view", choices=["grafer", "tall", "3d", "cockpit"], default="grafer", help="startvisning")
     ap.add_argument("--screenshot", help="lagre skjermbilde til fil og avslutt (til testing)")
     ap.add_argument("--screenshot-after", type=float, default=4.0, help="sekunder før skjermbilde")
     args = ap.parse_args()
@@ -470,7 +540,7 @@ def main() -> int:
         for b in win.stream_btns.values():
             if b.isEnabled():
                 b.setChecked(True)
-    win.view_box.setCurrentIndex({"grafer": 0, "tall": 1, "3d": 2}[args.view])
+    win.view_box.setCurrentIndex({"grafer": 0, "tall": 1, "3d": 2, "cockpit": 3}[args.view])
     win.show()
     if args.screenshot:
         def grab() -> None:
