@@ -256,10 +256,7 @@ class MainWindow(QtWidgets.QMainWindow):
         plots = [self.plot_acc, self.plot_gyr, self.plot_vi, self.plot_ti, self.plot_v, self.plot_pw]
         for i, w in enumerate(plots):
             grid.addWidget(w, i // 2, i % 2)
-            if i:
-                w.setXLink(plots[0])
         grid.addWidget(self.plot_temp, 3, 0, 1, 2)
-        self.plot_temp.setXLink(plots[0])
         grid.setRowStretch(3, 1)
         for r in range(3):
             grid.setRowStretch(r, 2)
@@ -431,8 +428,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cur_pw[1].setData(tt, yt[2])
         self.cur_temp[0].setData(tm, ym[0])
         tmax = self.model.latest_time()
-        self.plot_acc.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)
-        self.plot_temp.setXRange(max(0.0, tmax - win), max(win, tmax), padding=0)  # bred plott: sett eksplisitt
+        # Eksplisitt x-område på ALLE plott (ingen XLink: koblede visninger slåss og henger flere sekunder etter)
+        lo, hi = max(0.0, tmax - win), max(win, tmax)
+        for w in (self.plot_acc, self.plot_gyr, self.plot_vi, self.plot_ti, self.plot_v, self.plot_pw, self.plot_temp):
+            w.setXRange(lo, hi, padding=0)
 
     def update_status(self) -> None:
         if self.reader is None:
