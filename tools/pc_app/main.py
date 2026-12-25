@@ -22,9 +22,7 @@ from .sources import SerialSource, SimulatorSource, available_ports
 sys.setswitchinterval(0.001)   # lesetråden skal få slippe til raskt selv om GUI-tråden tegner
 pg.setConfigOptions(antialias=True)  # glatte linjer (uten dette tegnes kurvene med pikselhakk)
 
-MIN_DRAW_INTERVAL_S = 0.05      # grafer/tall: maks 20 bilder/s
 SCENE_INTERVAL_MS = 16          # 3D-modellen tegnes uavhengig av grafene, ca. 60 bilder/s
-MAX_DRAW_INTERVAL_S = 0.5       # tregeste tegnetakt når PC-en henger etter
 SIMULATOR = "Simulator"
 COLORS = ["#6cb6ff", "#ff9e64", "#7ee787", "#d2a8ff", "#ffa657", "#79c0ff"]
 BG = "#161b22"
@@ -296,9 +294,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer.start(10)               # grafer/tall/status; tegningen begrenses i tick()
         self._last_draw = 0.0
         self._last_est_draw = 0.0
-        self._draw_interval = MIN_DRAW_INTERVAL_S
-        self._prev_tick = None
-        self._avg_period = 0.01
+        self._draws = 0
+        self._fps_t = time.monotonic()
+        self._fps_text = "0 bilder/s"
         # 3D-modellen har egen rask timer, uavhengig av de tunge grafene (lesing skjer i egen tråd)
         self.scene_timer = QtCore.QTimer(self)
         self.scene_timer.setTimerType(QtCore.Qt.CoarseTimer)   # Windows gir ofte ikke presise timere; grov timer (ca. 16 ms) holder til 60 bilder/s
@@ -386,23 +384,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.disconnect_source()
             return
         now = time.monotonic()
+        if now - self._fps_t >= 1.0:
+            self._fps_text = f"{self._draws / (now - self._fps_t):.0f} bilder/s"
+            self._draws = 0
+            self._fps_t = now
         if self.reader is not None and now - self._rate_t >= 1.0:
             total = self.reader.bytes_total
             self._rate_text = f"{(total - self._rate_bytes0) / (now - self._rate_t) / 1000:.1f} kB/s"
             self._rate_bytes0 = total
             self._rate_t = now
-        # Selvjusterende tegnetakt: hvis timeren ikke får kjørt hvert 10. ms, er GUI-tråden overbelastet av tegning.
-        # Da tegnes det sjeldnere, slik at dataene fortsatt leses jevnt og grafene aldri henger flere sekunder etter.
-        if self._prev_tick is not None:
-            self._avg_period = 0.95 * self._avg_period + 0.05 * (now - self._prev_tick)
-            if self._avg_period > 0.03:
-                self._draw_interval = min(MAX_DRAW_INTERVAL_S, self._draw_interval * 1.1)
-            elif self._avg_period < 0.015:
-                self._draw_interval = max(MIN_DRAW_INTERVAL_S, self._draw_interval * 0.97)
-        self._prev_tick = now
-        if now - self._last_draw < self._draw_interval:
-            return
+        # Lesing skjer i egen tråd, så det er ufarlig å tegne så fort GUI-tråden rekker: bildet er da alltid så ferskt som mulig.
+        # (Tidligere begrenset jeg tegnetakten kunstig, og det ga et gammelt bilde.)
         self._last_draw = now
+        self._draws += 1
         page = self.stack.currentIndex()
         if page == 0:
             self.update_plots()
@@ -446,7 +440,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m = self.model
         names = {p.TYPE_IMU: "IMU", p.TYPE_VBUS: "VBUS", p.TYPE_TRIMMER: "Trimmer"}
         parts = [f"{n}: {m.received[t]} mottatt / {m.lost[t]} tapt" for t, n in names.items()]
-        text = " | ".join(parts) + f" | CRC-feil: {self.reader.parser.crc_errors} | {self._rate_text} | {1 / self._draw_interval:.0f} bilder/s"
+        text = " | ".join(parts) + f" | CRC-feil: {self.reader.parser.crc_errors} | {self._rate_text} | {self._fps_text}"
         if m.mcu_status is not None:
             st = m.mcu_status
             sd = "FEIL" if st["sd_error"] else ("logger" if st["sd_open"] else "av")
