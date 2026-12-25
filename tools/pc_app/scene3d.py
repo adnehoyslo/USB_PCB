@@ -17,28 +17,11 @@ from collections import deque
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .environments import ENVIRONMENTS
 from .estimator import quat_to_R
+from .models3d import LED2_POS, MODEL_BUILDERS, TOP_Z, get_model
 
-BOARD_SIZE_MM = (50.0, 30.0, 1.6)    # lengde (X), bredde (Y), tykkelse (Z)
-TOP_Z = BOARD_SIZE_MM[2] / 2
-# (navn, senter [mm] relativt kortets midte, størrelse [mm], farge). Grov skisse: juster til ekte kort ved behov.
-BOARD_PARTS = [
-    ("USB-C", (-22.5, 0.0, 2.4), (9.0, 8.5, 3.2), "#b8c0cc"),
-    ("microSD", (17.0, 0.0, 1.6), (14.0, 12.0, 1.6), "#5a606a"),
-    ("IMU", (3.0, 6.0, 1.0), (3.0, 2.5, 0.8), "#1b1b1f"),
-    ("MCU", (-4.0, -3.0, 1.0), (7.0, 7.0, 1.0), "#1b1b1f"),
-    ("INA236 VBUS", (-14.0, 8.0, 1.0), (2.0, 2.0, 0.8), "#1b1b1f"),
-    ("INA236 trimmer", (-14.0, -8.0, 1.0), (2.0, 2.0, 0.8), "#1b1b1f"),
-    ("krystall", (-10.0, -9.5, 1.0), (3.2, 1.6, 0.8), "#c0c4cc"),
-    ("bryter 1", (-9.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
-    ("bryter 2", (-2.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
-    ("bryter 3", (5.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
-    ("LED1", (8.0, -11.0, 1.0), (1.6, 0.9, 0.5), "#8a3b3b"),
-    ("LED2", (10.5, -11.0, 1.0), (1.6, 0.9, 0.5), "#3b8a4a"),
-    ("LED3", (13.0, -11.0, 1.0), (1.6, 0.9, 0.5), "#3b5a8a"),
-] + [(f"pad{k}", (-14.0 + 2.2 * k, 14.0, 0.85), (1.2, 1.4, 0.1), "#d9b44a") for k in range(12)]
-LED2_POS = (10.5, -11.0, 1.4)
-# Sensor -> kort. Identitet = sensorens akser er parallelle med kortets (X langs lengden).
+# Sensor -> kropp. Identitet = sensorens akser er parallelle med modellens (X fremover/langs kortet).
 AXIS_MAP = np.eye(3)
 
 # Spor og tekst på kortets overside (kortkoordinater i mm), tegnes flatt på kortet
@@ -49,38 +32,10 @@ TRACES = [
 ]
 HOLES = [(-23.0, 12.5), (23.0, 12.5), (-23.0, -12.5), (23.0, -12.5)]
 
-LIGHT = np.array([0.3, -0.4, 0.85]) / np.linalg.norm([0.3, -0.4, 0.85])
 MAX_EXTRAPOLATION_S = 0.04     # lengste tid vi gjetter frem i tid (hvis data uteblir, fryser modellen heller)
 PIPELINE_LEAD_S = 0.004        # typisk forsinkelse USB + parsing som ikke er synlig på PC-klokka
-
-
-def _build_faces():
-    """Alle boks-flater i kroppsrammen, bygget én gang: hjørner (F,4,3), normaler (F,3), basisfarger (F,3)."""
-    corners, normals, colors = [], [], []
-    boxes = [((0.0, 0.0, 0.0), BOARD_SIZE_MM, "#1f7a3a")] + [(c, s, col) for _n, c, s, col in BOARD_PARTS]
-    for center, size, color in boxes:
-        c = AXIS_MAP @ np.asarray(center, float)
-        half = np.asarray(size, float) / 2
-        qc = QtGui.QColor(color)
-        for axis in range(3):
-            for sign in (-1, 1):
-                n = np.zeros(3)
-                n[axis] = sign
-                u, v = [a for a in range(3) if a != axis]
-                quad = []
-                for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-                    q = np.zeros(3)
-                    q[axis] = sign * half[axis]
-                    q[u] = su * half[u]
-                    q[v] = sv * half[v]
-                    quad.append(c + q)
-                corners.append(quad)
-                normals.append(n)
-                colors.append((qc.red(), qc.green(), qc.blue()))
-    return np.array(corners), np.array(normals), np.array(colors, float)
-
-
-_FACE_CORNERS, _FACE_NORMALS, _FACE_COLORS = _build_faces()
+ARROW_KINDS = (("axes", "Kroppsakser (X, Y, Z)"), ("gravity", "Tyngdekraft"), ("velocity", "Fart"),
+               ("rotation", "Rotasjonsakse"))
 
 
 def _rodrigues(omega_rad: np.ndarray) -> np.ndarray:
@@ -91,10 +46,6 @@ def _rodrigues(omega_rad: np.ndarray) -> np.ndarray:
     k = omega_rad / th
     K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
     return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * (K @ K)
-
-
-TOP_FACE = 5          # indeks til kortets overside i flatelistene (boks 0, akse Z, positiv side)
-GROUND_Z = -22.0
 
 
 def _hull(points: np.ndarray) -> np.ndarray:
@@ -114,10 +65,6 @@ def _hull(points: np.ndarray) -> np.ndarray:
     return np.array(lower[:-1] + upper[:-1])
 
 
-_BOARD_CORNERS = np.array([[sx * BOARD_SIZE_MM[0] / 2, sy * BOARD_SIZE_MM[1] / 2, sz * BOARD_SIZE_MM[2] / 2]
-                           for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
-
-
 class Scene3D(QtWidgets.QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -133,17 +80,37 @@ class Scene3D(QtWidgets.QWidget):
         self.axis_world = np.array([0.0, 0.0, 1.0])
         self.rate_dps = 0.0
         self.vel_world = np.zeros(3)
+        self.model = get_model("Kretskort")
+        self.env = ENVIRONMENTS["Studio"]
+        self.scale = self.model.radius / 29.2        # skalerer piler, rutenett m.m. etter modellstørrelse
+        self.ground_z = -0.85 * self.model.radius
+        self.arrows = {k: True for k, _ in ARROW_KINDS}
+        self.flame_level = 0.0
         self.show_trail = True
         self.auto_orbit = False
         self.sd_logging = False              # LED2 blinker som på kortet
         self.hud = None                      # settes av cockpit-visningen
         self._trail: deque = deque(maxlen=150)
         self._trail_t = 0.0
-        self._cam_key = None
-        self._ground = []
-        self._bg_key = None
-        self._bg = None
         self._last_paint = time.monotonic()
+
+    # --- Valg ---
+    def set_model(self, name: str, reset_zoom: bool = True) -> None:
+        self.model = get_model(name)
+        self.scale = self.model.radius / 29.2
+        self.ground_z = -0.85 * self.model.radius
+        self._trail.clear()
+        if reset_zoom:
+            self.zoom = self.model.zoom_hint
+        self.update()
+
+    def set_env(self, name: str) -> None:
+        self.env = ENVIRONMENTS[name]
+        self.update()
+
+    def set_arrow(self, kind: str, on: bool) -> None:
+        self.arrows[kind] = on
+        self.update()
 
     # --- Tilstand inn ---
     def set_state(self, quat, axis_world, rate_dps: float, vel_world, omega_dps=None, t_rx: float | None = None) -> None:
@@ -208,8 +175,12 @@ class Scene3D(QtWidgets.QWidget):
         elif k == QtCore.Qt.Key_T:
             self.show_trail = not self.show_trail
             self._trail.clear()
+        elif k == QtCore.Qt.Key_V:
+            on = not any(self.arrows.values())
+            for kind in self.arrows:
+                self.arrows[kind] = on
         elif k == QtCore.Qt.Key_R:
-            self.azimuth, self.elevation, self.zoom = math.radians(-50), math.radians(25), 4.0
+            self.azimuth, self.elevation, self.zoom = math.radians(-50), math.radians(25), self.model.zoom_hint
         elif k == QtCore.Qt.Key_1:
             self.azimuth, self.elevation = math.radians(-50), math.radians(25)
         elif k == QtCore.Qt.Key_2:
@@ -222,32 +193,12 @@ class Scene3D(QtWidgets.QWidget):
         self.update()
 
     # --- Tegning ---
-    def _background(self, p) -> None:
-        key = (self.width(), self.height())
-        if key != self._bg_key:                     # gradient + stjernehimmel tegnes én gang per størrelse
-            pm = QtGui.QPixmap(*key)
-            q = QtGui.QPainter(pm)
-            g = QtGui.QLinearGradient(0, 0, 0, key[1])
-            g.setColorAt(0.0, QtGui.QColor("#04060d"))
-            g.setColorAt(0.65, QtGui.QColor("#0b1222"))
-            g.setColorAt(1.0, QtGui.QColor("#13213b"))
-            q.fillRect(0, 0, *key, g)
-            rng = random.Random(7)
-            for _ in range(160):
-                x, y = rng.uniform(0, key[0]), rng.uniform(0, key[1] * 0.85)
-                a = rng.randint(60, 200)
-                q.setPen(QtGui.QColor(190, 210, 255, a))
-                q.drawPoint(QtCore.QPointF(x, y))
-                if rng.random() < 0.08:
-                    q.drawPoint(QtCore.QPointF(x + 1, y))
-            q.end()
-            self._bg, self._bg_key = pm, key
-        p.drawPixmap(0, 0, self._bg)
-
-    def _draw_shadow(self, p, R, right, up) -> None:
-        w = _BOARD_CORNERS @ R.T
+    def draw_shadow(self, p, R, right, up) -> None:
+        w = self.model.hull_pts @ R.T
         hull = _hull(w[:, :2])
-        pts = np.column_stack([hull, np.full(len(hull), GROUND_Z)])
+        if len(hull) < 3:
+            return
+        pts = np.column_stack([hull, np.full(len(hull), self.ground_z)])
         sx, sy = self._proj(pts, right, up)
         p.setPen(QtCore.Qt.NoPen)
         p.setBrush(QtGui.QColor(0, 0, 0, 110))
@@ -256,7 +207,7 @@ class Scene3D(QtWidgets.QWidget):
     def _draw_trail(self, p, R, right, up) -> None:
         now = time.monotonic()
         if now - self._trail_t > 0.008:             # ca. 120 punkter/s
-            self._trail.append(R @ np.array([38.0, 0.0, 0.0]))
+            self._trail.append(R @ np.array([38.0 * self.scale, 0.0, 0.0]))
             self._trail_t = now
         n = len(self._trail)
         if n < 2:
@@ -319,31 +270,37 @@ class Scene3D(QtWidgets.QWidget):
         self._last_paint = now
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        self._background(p)
         f, right, up = self._basis()
         R = self._current_R()
-        self._draw_ground(p, right, up)
-        self._draw_shadow(p, R, right, up)
+        self.env.draw(self, p, f, right, up, R)
         if self.show_trail:
             self._draw_trail(p, R, right, up)
 
         # Alle flater på en gang: roter, kast de som vender bort, sorter bakfra og frem, skygg
-        wc = _FACE_CORNERS @ R.T                       # (F,4,3)
-        wn = _FACE_NORMALS @ R.T                       # (F,3)
+        m = self.model
+        wc = m.corners @ R.T                           # (F,4,3)
+        wn = m.normals @ R.T                           # (F,3)
         visible = np.nonzero(wn @ f <= 0)[0]
         depth = wc[visible].mean(axis=1) @ f
         order = visible[np.argsort(-depth)]
         sx, sy = self._proj(wc[order], right, up)      # (V,4)
-        shade = 0.42 + 0.58 * np.maximum(0.0, wn[order] @ LIGHT)
-        rgb = np.clip(_FACE_COLORS[order] * shade[:, None], 0, 255).astype(int)
+        shade = 0.42 + 0.58 * np.maximum(0.0, wn[order] @ self.env.light)
+        rgb = np.clip(m.colors[order] * shade[:, None], 0, 255).astype(int)
+        smooth_edges = m.top_face is None              # runde former (sylindre) ser best ut uten mørke kanter
         p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 110), 1))
         for k in range(len(order)):
             poly = QtGui.QPolygonF([QtCore.QPointF(sx[k, j], sy[k, j]) for j in range(4)])
-            p.setBrush(QtGui.QColor(int(rgb[k, 0]), int(rgb[k, 1]), int(rgb[k, 2])))
+            fill = QtGui.QColor(int(rgb[k, 0]), int(rgb[k, 1]), int(rgb[k, 2]))
+            if smooth_edges:
+                p.setPen(QtGui.QPen(fill, 1))          # kantlinje i flatens egen farge: ingen sømmer mellom flatene
+            p.setBrush(fill)
             p.drawPolygon(poly)
-            if order[k] == TOP_FACE:                   # dekor ligger på kortets overside, rett etter at den er tegnet
+            if m.top_face is not None and order[k] == m.top_face:   # dekor ligger på kortets overside
                 self._draw_decals(p, R, right, up)
-        self._draw_led_glow(p, R, right, up)
+        if m.top_face is not None:
+            self._draw_led_glow(p, R, right, up)
+        if m.flame is not None:
+            self._draw_flame(p, R, right, up)
 
         self._draw_arrows(p, right, up, f, R)
         if self.hud is not None:
@@ -354,18 +311,26 @@ class Scene3D(QtWidgets.QWidget):
             p.drawText(10, 18, "Dra for å rotere kameraet, hjul for zoom")
         p.end()
 
-    def _draw_ground(self, p, right, up) -> None:
-        key = (self.azimuth, self.elevation, self.zoom, self.width(), self.height())
-        if key != self._cam_key:                       # rutenettet avhenger bare av kameraet
-            z = GROUND_Z
-            lines = []
-            for i in range(-4, 5):
-                for a, b in (((i * 15.0, -60.0, z), (i * 15.0, 60.0, z)), ((-60.0, i * 15.0, z), (60.0, i * 15.0, z))):
-                    (x0, y0), (x1, y1) = (self._proj(np.array(q), right, up) for q in (a, b))
-                    lines.append(QtCore.QLineF(float(x0), float(y0), float(x1), float(y1)))
-            self._ground, self._cam_key = lines, key
-        p.setPen(QtGui.QPen(QtGui.QColor(60, 110, 170, 70), 1))
-        p.drawLines(self._ground)
+    def _draw_flame(self, p, R, right, up) -> None:
+        """Rakettflamme bak dysen. Størrelsen følger lineær akselerasjon, med litt flimmer."""
+        lvl = self.flame_level
+        if lvl < 0.03:
+            return
+        nozzle, direction, length, radius = self.model.flame
+        flick = 0.85 + 0.15 * math.sin(time.monotonic() * 47) * math.sin(time.monotonic() * 31)
+        L = length * lvl * flick
+        n0 = np.array(nozzle, float)
+        d = np.array(direction, float)
+        side = np.array([0.0, 1.0, 0.0])
+        top = np.array([0.0, 0.0, 1.0])
+        for scale, col in ((1.0, QtGui.QColor(255, 120, 30, 150)), (0.55, QtGui.QColor(255, 220, 120, 210)), (0.25, QtGui.QColor(255, 255, 240, 240))):
+            r = radius * scale * (0.5 + 0.5 * lvl)
+            pts = [n0 + side * r, n0 + d * L * scale, n0 - side * r, n0 + top * r, n0 + d * L * scale, n0 - top * r]
+            for tri in (pts[:3], pts[3:]):
+                sx, sy = self._proj(np.array([R @ q for q in tri]), right, up)
+                p.setPen(QtCore.Qt.NoPen)
+                p.setBrush(col)
+                p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(float(a), float(b)) for a, b in zip(sx, sy)]))
 
     def _arrow(self, p, start, end, color, right, up, f, width=2.0, label="") -> None:
         a, _ = self._project(start, right, up, f)
@@ -386,18 +351,70 @@ class Scene3D(QtWidgets.QWidget):
 
     def _draw_arrows(self, p, right, up, f, R) -> None:
         origin = np.zeros(3)
-        # Kortets egne akser (følger kortet)
-        for i, (color, name) in enumerate((("#ff5c5c", "X"), ("#4cd964", "Y"), ("#5aa9ff", "Z"))):
-            axis = np.zeros(3)
-            axis[i] = 1.0
-            self._arrow(p, origin, R @ (AXIS_MAP @ axis) * 38, color, right, up, f, 2.5, name)
-        # Tyngdekraft (ned)
-        self._arrow(p, np.array([0, 0, 0.0]), np.array([0, 0, -34.0]), "#8b949e", right, up, f, 1.5, "g")
-        # Fart (verdensramme), 1 m/s = 60 mm
+        k = self.scale
+        arr = self.arrows
+        if arr["axes"]:                                # modellens egne akser (følger modellen)
+            for i, (color, name) in enumerate((("#ff5c5c", "X"), ("#4cd964", "Y"), ("#5aa9ff", "Z"))):
+                axis = np.zeros(3)
+                axis[i] = 1.0
+                self._arrow(p, origin, R @ (AXIS_MAP @ axis) * 38 * k, color, right, up, f, 2.5, name)
+        if arr["gravity"]:
+            self._arrow(p, np.zeros(3), np.array([0, 0, -34.0 * k]), "#8b949e", right, up, f, 1.5, "g")
         speed = float(np.linalg.norm(self.vel_world))
-        if speed > 0.02:
-            self._arrow(p, origin, self.vel_world * 60.0, "#ffa657", right, up, f, 3.0, f"{speed:.2f} m/s")
-        # Rotasjonsakse
-        if self.rate_dps > 3.0:
-            ax = self.axis_world * 45.0
+        if arr["velocity"] and speed > 0.02:           # 1 m/s = 60 mm (skalert)
+            self._arrow(p, origin, self.vel_world * 60.0 * k, "#ffa657", right, up, f, 3.0, f"{speed:.2f} m/s")
+        if arr["rotation"] and self.rate_dps > 3.0:
+            ax = self.axis_world * 45.0 * k
             self._arrow(p, -ax, ax, "#d2a8ff", right, up, f, 2.0, f"{self.rate_dps:.0f}°/s")
+
+
+class SceneControls(QtWidgets.QWidget):
+    """Verktøylinje over 3D-visningen: modell, omgivelser, vektorpiler, spor og auto-rotering."""
+
+    def __init__(self, scene: Scene3D) -> None:
+        super().__init__()
+        self.scene = scene
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.model_box = QtWidgets.QComboBox()
+        self.model_box.addItems(list(MODEL_BUILDERS))
+        self.env_box = QtWidgets.QComboBox()
+        self.env_box.addItems(list(ENVIRONMENTS))
+        self.arrow_btn = QtWidgets.QToolButton()
+        self.arrow_btn.setText("Vektorpiler")
+        self.arrow_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(self.arrow_btn)
+        self._arrow_actions = {}
+        for kind, label in ARROW_KINDS:
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(True)
+            act.toggled.connect(lambda on, k=kind: scene.set_arrow(k, on))
+            self._arrow_actions[kind] = act
+        menu.addSeparator()
+        menu.addAction("Alle av/på (V)").triggered.connect(self.toggle_all_arrows)
+        self.arrow_btn.setMenu(menu)
+        self.trail_box = QtWidgets.QCheckBox("Spor")
+        self.trail_box.setChecked(True)
+        self.orbit_box = QtWidgets.QCheckBox("Auto-rotér")
+        for w in (QtWidgets.QLabel("Modell:"), self.model_box, QtWidgets.QLabel("Omgivelser:"), self.env_box,
+                  self.arrow_btn, self.trail_box, self.orbit_box):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        self.model_box.currentTextChanged.connect(lambda n: scene.set_model(n))
+        self.env_box.currentTextChanged.connect(scene.set_env)
+        self.trail_box.toggled.connect(self._set_trail)
+        self.orbit_box.toggled.connect(self._set_orbit)
+
+    def toggle_all_arrows(self) -> None:
+        on = not any(a.isChecked() for a in self._arrow_actions.values())
+        for a in self._arrow_actions.values():
+            a.setChecked(on)
+
+    def _set_trail(self, on: bool) -> None:
+        self.scene.show_trail = on
+        self.scene._trail.clear()
+
+    def _set_orbit(self, on: bool) -> None:
+        self.scene.auto_orbit = on
+        self.scene.update()

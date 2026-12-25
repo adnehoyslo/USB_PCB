@@ -16,7 +16,7 @@ from PySide6 import QtCore, QtWidgets
 from . import protocol as p
 from .model import DataModel
 from .reader import Reader
-from .scene3d import Scene3D
+from .scene3d import Scene3D, SceneControls
 import numpy as np
 from .sources import SerialSource, SimulatorSource, available_ports
 
@@ -76,11 +76,24 @@ class NumbersPage(QtWidgets.QWidget):
                 self.cells.append((val, stream, ch, dec))
             grid.addWidget(box, gi // 2, gi % 2)
         grid.setRowStretch(3, 1)
+        self._slow_t: dict[str, float] = {}
+        self._slow_v: dict[str, tuple | None] = {}
+
+    SLOW_STREAMS = ("vbus", "trimmer")      # spenning/strøm/effekt oppdateres sakte (lesbart), grafene er uberørt
+    SLOW_PERIOD_S = 0.2                     # 5 Hz
+
+    def _value(self, model: DataModel, stream: str, now: float):
+        if stream not in self.SLOW_STREAMS:
+            return model.latest.get(stream)
+        if now - self._slow_t.get(stream, 0.0) >= self.SLOW_PERIOD_S:
+            self._slow_t[stream] = now
+            self._slow_v[stream] = model.latest.get(stream)
+        return self._slow_v.get(stream)
 
     def update_values(self, model: DataModel) -> None:
         now = time.monotonic()
         for val, stream, ch, dec in self.cells:
-            v = model.latest.get(stream)
+            v = self._value(model, stream, now)
             fresh = stream in model.last_rx and now - model.last_rx[stream] < STALE_AFTER_S
             if v is None or not fresh or math.isnan(v[ch]):
                 val.setText("–")
@@ -100,7 +113,10 @@ class EstimatePage(QtWidgets.QWidget):
         outer = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
         self.scene = Scene3D()
-        top.addWidget(self.scene, 3)
+        left = QtWidgets.QVBoxLayout()
+        left.addWidget(SceneControls(self.scene))
+        left.addWidget(self.scene, 1)
+        top.addLayout(left, 3)
         side = QtWidgets.QVBoxLayout()
         grid = QtWidgets.QGridLayout()
         self.vals: list[QtWidgets.QLabel] = []
@@ -150,6 +166,7 @@ class EstimatePage(QtWidgets.QWidget):
         t_rx = model.last_rx.get("imu")
         if e is None or t_rx is None or time.monotonic() - t_rx > STALE_AFTER_S:
             return
+        self.scene.flame_level = min(1.0, math.sqrt(sum(x * x for x in e.lin_acc_world)) / 12.0)
         self.scene.set_state(e.quat, e.axis_world, e.rate_dps, e.vel_world, e.omega_dps, t_rx)
 
     def update_view(self, model: DataModel, window: float) -> None:
@@ -196,9 +213,13 @@ class CockpitPage(QtWidgets.QWidget):
         self.scene = Scene3D()
         self.scene.zoom = 6.5
         self.scene.hud = {}
-        lay.addWidget(self.scene)
+        self.controls = SceneControls(self.scene)
+        lay.addWidget(self.controls)
+        lay.addWidget(self.scene, 1)
         self._hist_t = 0.0
         self._hist: tuple = (None, None)
+        self._power_t = 0.0
+        self._power: dict = {}
         self._rate_t = time.monotonic()
         self._rate_n = 0
         self._imu_hz = 0.0
@@ -217,6 +238,7 @@ class CockpitPage(QtWidgets.QWidget):
             self._imu_hz = (received - self._rate_n) / (now - self._rate_t)
             self._rate_n, self._rate_t = received, now
         if fresh and e is not None:
+            self.scene.flame_level = min(1.0, math.sqrt(sum(x * x for x in e.lin_acc_world)) / 12.0)
             self.scene.set_state(e.quat, e.axis_world, e.rate_dps, e.vel_world, e.omega_dps, t_rx)
         if now - self._hist_t > 0.05:                       # sparklinjer: 20 Hz er nok
             self._hist_t = now
@@ -242,10 +264,10 @@ class CockpitPage(QtWidgets.QWidget):
                 d["acc_g"] = float(np.linalg.norm(np.array(ax[:3])))
         if "temp" in latest:
             d["temp"] = float(latest["temp"][0])
-        for key, name in (("vbus", "vbus"), ("trimmer", "trimmer")):
-            if key in latest:
-                v, ma, mw = latest[key]
-                d[name] = (v, ma, mw)
+        if now - self._power_t >= 0.2:                      # strøm/spenning/effekt: 5 Hz så tallene er lesbare
+            self._power_t = now
+            self._power = {k: latest[k] for k in ("vbus", "trimmer") if k in latest}
+        d.update(self._power)
         self.scene.hud = d
         self.scene.update()
 
