@@ -16,7 +16,7 @@ from PySide6 import QtCore, QtWidgets
 from . import protocol as p
 from .model import DataModel
 from .reader import Reader
-from .scene3d import Scene3D, SceneControls
+from .scene3d import SceneControls, SceneHost
 import numpy as np
 from .sources import SerialSource, SimulatorSource, available_ports
 
@@ -112,7 +112,7 @@ class EstimatePage(QtWidgets.QWidget):
         self.setStyleSheet("QLabel#val { font-family: Consolas, monospace; font-size: 14pt; color: #6cb6ff; }")
         outer = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
-        self.scene = Scene3D()
+        self.scene = SceneHost()
         left = QtWidgets.QVBoxLayout()
         left.addWidget(SceneControls(self.scene))
         left.addWidget(self.scene, 1)
@@ -210,7 +210,7 @@ class CockpitPage(QtWidgets.QWidget):
         super().__init__()
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.scene = Scene3D()
+        self.scene = SceneHost()
         self.scene.zoom = 6.5
         self.scene.hud = {}
         self.controls = SceneControls(self.scene)

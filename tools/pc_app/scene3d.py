@@ -15,7 +15,7 @@ import time
 from collections import deque
 
 import numpy as np
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtOpenGLWidgets, QtWidgets
 
 from .environments import ENVIRONMENTS
 from .estimator import quat_to_R
@@ -65,9 +65,17 @@ def _hull(points: np.ndarray) -> np.ndarray:
     return np.array(lower[:-1] + upper[:-1])
 
 
-class Scene3D(QtWidgets.QWidget):
+class SceneBase:
+    """All logikk for 3D-scenen. Blandes inn i en Qt-widget: Scene3D (QPainter, CPU) eller GLScene3D (OpenGL, GPU)."""
+
+    HI_DETAIL = False
+    STATE = ("azimuth", "elevation", "zoom", "R0", "omega_body", "t_state", "axis_world", "rate_dps", "vel_world",
+             "arrows", "flame_level", "show_trail", "auto_orbit", "sd_logging", "hud", "_trail", "_trail_t",
+             "_model_name", "_env_name")
+
     def __init__(self) -> None:
         super().__init__()
+        self._model_name, self._env_name = "Kretskort", "Studio"
         self.setMinimumSize(380, 300)
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self.azimuth = math.radians(-50)
@@ -80,7 +88,7 @@ class Scene3D(QtWidgets.QWidget):
         self.axis_world = np.array([0.0, 0.0, 1.0])
         self.rate_dps = 0.0
         self.vel_world = np.zeros(3)
-        self.model = get_model("Kretskort")
+        self.model = get_model("Kretskort", self.HI_DETAIL)
         self.env = ENVIRONMENTS["Studio"]
         self.scale = self.model.radius / 29.2        # skalerer piler, rutenett m.m. etter modellstørrelse
         self.ground_z = -0.85 * self.model.radius
@@ -96,7 +104,8 @@ class Scene3D(QtWidgets.QWidget):
 
     # --- Valg ---
     def set_model(self, name: str, reset_zoom: bool = True) -> None:
-        self.model = get_model(name)
+        self._model_name = name
+        self.model = get_model(name, self.HI_DETAIL)
         self.scale = self.model.radius / 29.2
         self.ground_z = -0.85 * self.model.radius
         self._trail.clear()
@@ -105,6 +114,7 @@ class Scene3D(QtWidgets.QWidget):
         self.update()
 
     def set_env(self, name: str) -> None:
+        self._env_name = name
         self.env = ENVIRONMENTS[name]
         self.update()
 
@@ -263,12 +273,11 @@ class Scene3D(QtWidgets.QWidget):
         p.setBrush(g)
         p.drawEllipse(QtCore.QPointF(float(x), float(y)), 20, 20)
 
-    def paintEvent(self, _event) -> None:  # noqa: N802
+    def _render(self, p) -> None:
         now = time.monotonic()
         if self.auto_orbit:
             self.azimuth += 0.35 * (now - self._last_paint)
         self._last_paint = now
-        p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         f, right, up = self._basis()
         R = self._current_R()
@@ -276,6 +285,22 @@ class Scene3D(QtWidgets.QWidget):
         if self.show_trail:
             self._draw_trail(p, R, right, up)
 
+        m = self.model
+        self._draw_model(p, R, f, right, up)
+        if m.top_face is not None:
+            self._draw_led_glow(p, R, right, up)
+        if m.flame is not None:
+            self._draw_flame(p, R, right, up)
+
+        self._draw_arrows(p, right, up, f, R)
+        if self.hud is not None:
+            from .hud import draw_hud
+            draw_hud(p, self.width(), self.height(), self.hud)
+        else:
+            p.setPen(QtGui.QColor("#8b949e"))
+            p.drawText(10, 18, "Dra for å rotere kameraet, hjul for zoom")
+
+    def _draw_model(self, p, R, f, right, up) -> None:
         # Alle flater på en gang: roter, kast de som vender bort, sorter bakfra og frem, skygg
         m = self.model
         wc = m.corners @ R.T                           # (F,4,3)
@@ -297,19 +322,6 @@ class Scene3D(QtWidgets.QWidget):
             p.drawPolygon(poly)
             if m.top_face is not None and order[k] == m.top_face:   # dekor ligger på kortets overside
                 self._draw_decals(p, R, right, up)
-        if m.top_face is not None:
-            self._draw_led_glow(p, R, right, up)
-        if m.flame is not None:
-            self._draw_flame(p, R, right, up)
-
-        self._draw_arrows(p, right, up, f, R)
-        if self.hud is not None:
-            from .hud import draw_hud
-            draw_hud(p, self.width(), self.height(), self.hud)
-        else:
-            p.setPen(QtGui.QColor("#8b949e"))
-            p.drawText(10, 18, "Dra for å rotere kameraet, hjul for zoom")
-        p.end()
 
     def _draw_flame(self, p, R, right, up) -> None:
         """Rakettflamme bak dysen. Størrelsen følger lineær akselerasjon, med litt flimmer."""
@@ -368,10 +380,147 @@ class Scene3D(QtWidgets.QWidget):
             self._arrow(p, -ax, ax, "#d2a8ff", right, up, f, 2.0, f"{self.rate_dps:.0f}°/s")
 
 
+class Scene3D(SceneBase, QtWidgets.QWidget):
+    """CPU-tegning med QPainter (fungerer overalt)."""
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QtGui.QPainter(self)
+        self._render(p)
+        p.end()
+
+
+class GLScene3D(SceneBase, QtOpenGLWidgets.QOpenGLWidget):
+    """GPU-tegning: modellen tegnes med OpenGL (moderngl); bakgrunn, piler og HUD med QPainter oppå."""
+
+    HI_DETAIL = True
+    failed = QtCore.Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        fmt = QtGui.QSurfaceFormat()
+        fmt.setProfile(QtGui.QSurfaceFormat.CompatibilityProfile)
+        fmt.setDepthBufferSize(24)
+        fmt.setSamples(4)
+        fmt.setSwapInterval(1)
+        self.setFormat(fmt)
+        self._gl = None
+        self._dead = False
+
+    def initializeGL(self) -> None:  # noqa: N802
+        try:
+            import moderngl
+            from .gl_renderer import GLModelRenderer
+            ctx = moderngl.create_context()
+            self._gl = GLModelRenderer(ctx)
+            self.gl_info = ctx.info.get("GL_RENDERER", "?")
+        except Exception as exc:  # noqa: BLE001
+            self._dead = True
+            msg = f"{type(exc).__name__}: {exc}"
+            QtCore.QTimer.singleShot(0, lambda m=msg: self.failed.emit(m))
+
+    def paintGL(self) -> None:  # noqa: N802
+        p = QtGui.QPainter(self)
+        if self._dead:
+            p.fillRect(self.rect(), QtGui.QColor("#0d1117"))
+            p.end()
+            return
+        try:
+            self._render(p)
+        except Exception as exc:  # noqa: BLE001
+            self._dead = True
+            msg = f"{type(exc).__name__}: {exc}"
+            QtCore.QTimer.singleShot(0, lambda m=msg: self.failed.emit(m))
+        p.end()
+
+    def _draw_model(self, p, R, f, right, up) -> None:
+        if self._gl is None:
+            return
+        dpr = self.devicePixelRatioF()
+        p.beginNativePainting()
+        try:
+            self._gl.draw(self.defaultFramebufferObject(), (int(self.width() * dpr), int(self.height() * dpr)),
+                          (self.width(), self.height()), self.model, R, f, right, up, self.zoom, self.env)
+        finally:
+            p.endNativePainting()
+
+
+_OWN = {"_scene", "_lay", "_cpu_only", "_info", "gpu_changed", "_pending"}
+
+
+class SceneHost(QtWidgets.QWidget):
+    """Beholder som viser enten GPU- eller CPU-scenen og sender alle scene-kall videre til den aktive. Faller automatisk
+    tilbake til CPU hvis OpenGL ikke kan startes."""
+
+    gpu_changed = QtCore.Signal(bool)
+
+    def __init__(self) -> None:
+        super().__init__()
+        object.__setattr__(self, "_scene", None)
+        self.setMinimumSize(380, 300)
+        self._lay = QtWidgets.QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._info = ""
+        import os
+        want = os.environ.get("USB_PCB_RENDERER", "").lower()
+        platform = QtGui.QGuiApplication.platformName()
+        try:
+            import moderngl  # noqa: F401
+            have_gl = platform not in ("offscreen", "minimal")
+        except ImportError:
+            have_gl = False
+        self._cpu_only = want == "cpu"
+        self.set_gpu(have_gl and not self._cpu_only and want != "cpu")
+
+    @property
+    def is_gpu(self) -> bool:
+        return isinstance(self._scene, GLScene3D)
+
+    def set_gpu(self, on: bool) -> None:
+        old = self._scene
+        new = GLScene3D() if on else Scene3D()
+        if old is not None:
+            for k in SceneBase.STATE:
+                if hasattr(old, k):
+                    setattr(new, k, getattr(old, k))
+            new.set_model(old._model_name, reset_zoom=False)
+            new.set_env(old._env_name)
+            new.setParent(None)
+            self._lay.removeWidget(old)
+            old.hide()
+            old.deleteLater()
+        self._lay.addWidget(new)
+        object.__setattr__(self, "_scene", new)
+        if on:
+            new.failed.connect(self._gl_failed)
+        self.setFocusProxy(new)
+        self.gpu_changed.emit(on)
+
+    def _gl_failed(self, msg: str) -> None:
+        self._info = msg
+        print(f"OpenGL feilet, bruker CPU-tegning: {msg}")
+        self._cpu_only = True
+        self.set_gpu(False)
+
+    def __getattr__(self, name):
+        sc = object.__getattribute__(self, "_scene")
+        if sc is None:
+            raise AttributeError(name)
+        return getattr(sc, name)
+
+    def __setattr__(self, name, value) -> None:
+        sc = self.__dict__.get("_scene")
+        if sc is None or name in _OWN or name.startswith("_q") or name in ("_scene",):
+            object.__setattr__(self, name, value)
+        elif hasattr(sc, name) and not hasattr(QtWidgets.QWidget, name):
+            setattr(sc, name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+
 class SceneControls(QtWidgets.QWidget):
     """Verktøylinje over 3D-visningen: modell, omgivelser, vektorpiler, spor og auto-rotering."""
 
-    def __init__(self, scene: Scene3D) -> None:
+    def __init__(self, scene) -> None:
         super().__init__()
         self.scene = scene
         lay = QtWidgets.QHBoxLayout(self)
@@ -397,14 +546,31 @@ class SceneControls(QtWidgets.QWidget):
         self.trail_box = QtWidgets.QCheckBox("Spor")
         self.trail_box.setChecked(True)
         self.orbit_box = QtWidgets.QCheckBox("Auto-rotér")
+        self.gpu_box = QtWidgets.QCheckBox("GPU")
+        self.gpu_box.setToolTip("Tegn modellen med OpenGL (per-piksel-lys, mer detaljer). Av = CPU-tegning.")
+        self.gpu_box.setChecked(scene.is_gpu)
+        self.gpu_box.setEnabled(not scene._cpu_only or scene.is_gpu)
+        self.gpu_box.toggled.connect(scene.set_gpu)
+        scene.gpu_changed.connect(self._gpu_changed)
         for w in (QtWidgets.QLabel("Modell:"), self.model_box, QtWidgets.QLabel("Omgivelser:"), self.env_box,
-                  self.arrow_btn, self.trail_box, self.orbit_box):
+                  self.arrow_btn, self.trail_box, self.orbit_box, self.gpu_box):
             lay.addWidget(w)
         lay.addStretch(1)
         self.model_box.currentTextChanged.connect(lambda n: scene.set_model(n))
         self.env_box.currentTextChanged.connect(scene.set_env)
         self.trail_box.toggled.connect(self._set_trail)
         self.orbit_box.toggled.connect(self._set_orbit)
+
+    def _gpu_changed(self, on: bool) -> None:
+        self.gpu_box.blockSignals(True)
+        self.gpu_box.setChecked(on)
+        self.gpu_box.blockSignals(False)
+        sc = self.scene
+        sc.set_arrow  # (tilstand er allerede kopiert til den nye scenen)
+        for kind, act in self._arrow_actions.items():
+            act.blockSignals(True)
+            act.setChecked(sc.arrows[kind])
+            act.blockSignals(False)
 
     def toggle_all_arrows(self) -> None:
         on = not any(a.isChecked() for a in self._arrow_actions.values())

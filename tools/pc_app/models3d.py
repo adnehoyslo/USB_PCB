@@ -1,5 +1,8 @@
 """3D-modeller som kan byttes mellom i visningen. Alle er bygget av fire-kantede flater (trekanter = firkant med et
-gjentatt hjørne), slik at hele modellen kan roteres, sorteres og skygges i ett numpy-kall per bilde.
+gjentatt hjørne), slik at hele modellen kan roteres, sorteres og skygges i ett numpy-kall per bilde (CPU-tegning),
+eller sendes rett til GPU-en (OpenGL, med glatte normaler, teksturer og blankhet).
+
+To detaljnivåer: hi=False (få segmenter, få småting; for CPU-tegning) og hi=True (for GPU).
 
 Kroppsakser: +X = «fremover» (nese), +Y = venstre, +Z = opp, samme som sensorens akser (se AXIS_MAP i scene3d).
 Mål er i mm og er bare ment å se bra ut.
@@ -7,10 +10,14 @@ Mål er i mm og er bare ment å se bra ut.
 from __future__ import annotations
 
 import math
+import random
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
-from PySide6 import QtGui
+from PySide6 import QtCore, QtGui
+
+from . import textures
 
 BOARD_SIZE_MM = (50.0, 30.0, 1.6)    # lengde (X), bredde (Y), tykkelse (Z)
 # (navn, senter [mm] relativt kortets midte, størrelse [mm], farge). Grov skisse: juster til ekte kort ved behov.
@@ -31,37 +38,75 @@ BOARD_PARTS = [
 ] + [(f"pad{k}", (-14.0 + 2.2 * k, 14.0, 0.85), (1.2, 1.4, 0.1), "#d9b44a") for k in range(12)]
 LED2_POS = (10.5, -11.0, 1.4)
 TOP_Z = BOARD_SIZE_MM[2] / 2
+TRACES, HOLES = textures.TRACES, textures.HOLES      # brukes av CPU-tegningens dekor
 
 
 @dataclass
 class Model:
     name: str
     corners: np.ndarray          # (F,4,3)
-    normals: np.ndarray          # (F,3)
+    normals: np.ndarray          # (F,3)   flate-normaler
     colors: np.ndarray           # (F,3) 0..255
     radius: float = 30.0         # største avstand fra origo (mm)
-    top_face: int | None = None  # flate som får dekor (bare kortet)
+    top_face: int | None = None  # flate som får dekor i CPU-tegningen (bare kortet)
     flame: tuple | None = None   # (dyseposisjon, retning, lengde mm, radius mm) – rakettflamme
     hull_pts: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    vnormals: np.ndarray | None = None   # (F,4,3) glattede hjørnenormaler (GPU)
+    uv: np.ndarray | None = None         # (F,4,2) teksturkoordinater (GPU)
+    spec: np.ndarray | None = None       # (F,) blankhet 0..1 (GPU)
+    atlas: QtGui.QImage | None = None    # teksturatlas (GPU)
 
     @property
     def zoom_hint(self) -> float:
         return 190.0 / self.radius
 
 
+def _smooth_normals(corners: np.ndarray, normals: np.ndarray, cos_thr: float = 0.80) -> np.ndarray:
+    """Glatte hjørnenormaler: flater som møtes i samme punkt med liten vinkel mellom seg deler normal (som «auto smooth»)."""
+    F = len(corners)
+    _, inv = np.unique(np.round(corners.reshape(-1, 3), 3), axis=0, return_inverse=True)
+    inv = inv.reshape(F, 4)
+    area = np.zeros(F)
+    for i in range(4):
+        area += np.linalg.norm(np.cross(corners[:, i], corners[:, (i + 1) % 4]), axis=1)
+    area = np.maximum(area, 1e-6)
+    by_vertex = defaultdict(list)
+    for fi in range(F):
+        for vid in set(inv[fi].tolist()):
+            by_vertex[vid].append(fi)
+    out = np.zeros((F, 4, 3))
+    for fi in range(F):
+        for c in range(4):
+            acc = np.zeros(3)
+            for gi in by_vertex[int(inv[fi, c])]:
+                if normals[gi] @ normals[fi] > cos_thr:
+                    acc += normals[gi] * area[gi]
+            n = np.linalg.norm(acc)
+            out[fi, c] = acc / n if n > 1e-9 else normals[fi]
+    return out
+
+
 class _Builder:
-    def __init__(self) -> None:
+    def __init__(self, hi: bool) -> None:
+        self.hi = hi
+        self.seg = 40 if hi else 16
         self.quads: list[np.ndarray] = []
         self.norms: list[np.ndarray] = []
         self.cols: list[tuple] = []
+        self.specs: list[float] = []
+        self.texes: list[str | None] = []
+        self.textures: dict[str, QtGui.QImage] = {}
 
-    def _add(self, quad, n, color) -> None:
+    def _add(self, quad, n, color, spec=0.25, tex=None) -> None:
         self.quads.append(np.asarray(quad, float))
         self.norms.append(np.asarray(n, float))
         c = QtGui.QColor(color)
         self.cols.append((c.red(), c.green(), c.blue()))
+        self.specs.append(spec)
+        self.texes.append(tex)
 
-    def box(self, center, size, color, rot_z_deg: float = 0.0) -> None:
+    # --- primitiver ---
+    def box(self, center, size, color, rot_z_deg: float = 0.0, spec: float = 0.25, top_tex: str | None = None) -> None:
         c = np.asarray(center, float)
         half = np.asarray(size, float) / 2
         a = math.radians(rot_z_deg)
@@ -76,61 +121,99 @@ class _Builder:
                     q = np.zeros(3)
                     q[axis], q[u], q[v] = sign * half[axis], su * half[u], sv * half[v]
                     quad.append(c + Rz @ q)
-                self._add(quad, Rz @ n, color)
+                self._add(quad, Rz @ n, color, spec, top_tex if (axis == 2 and sign == 1) else None)
 
-    def _oriented(self, quad, center, color) -> None:
+    def _oriented(self, quad, ref, color, spec) -> None:
         quad = np.asarray(quad, float)
         n = np.zeros(3)                                   # Newells metode (tåler gjentatt hjørne)
         for i in range(4):
-            a, b = quad[i], quad[(i + 1) % 4]
-            n += np.cross(a, b)
+            n += np.cross(quad[i], quad[(i + 1) % 4])
         ln = np.linalg.norm(n)
         if ln < 1e-12:
             return                                        # degenerert flate
         n /= ln
-        if n @ (quad.mean(axis=0) - center) < 0:
+        if n @ (quad.mean(axis=0) - ref) < 0:
             n = -n
-        self._add(quad, n, color)
+            quad = quad[::-1]
+        self._add(quad, n, color, spec)
 
-    def cylinder(self, center, axis: int, r1: float, r2: float, length: float, color, n: int = 18, caps=(True, True)) -> None:
-        """Sylinder/kjegle langs en akse: radius r1 ved -length/2 og r2 ved +length/2 (r=0 gir spiss)."""
+    def cylinder(self, center, axis: int, r1: float, r2: float, length: float, color, n: int | None = None, caps=(True, True),
+                 spec: float = 0.25) -> None:
+        self.lathe(center, axis, [(-length / 2, r1), (length / 2, r2)], color, n, spec, caps)
+
+    def lathe(self, center, axis: int, profile, color, n: int | None = None, spec: float = 0.25, caps=(True, True)) -> None:
+        """Dreieflate rundt en akse: profile = [(posisjon langs aksen, radius), …] relativt til center."""
+        n = n or self.seg
         c = np.asarray(center, float)
         u, v = [k for k in range(3) if k != axis]
 
-        def ring(r, z):
+        def ring(t, r):
             pts = []
             for i in range(n):
                 th = 2 * math.pi * i / n
                 p = np.zeros(3)
-                p[axis], p[u], p[v] = z, r * math.cos(th), r * math.sin(th)
+                p[axis], p[u], p[v] = t, r * math.cos(th), r * math.sin(th)
                 pts.append(c + p)
             return pts
-        a, b = ring(r1, -length / 2), ring(r2, length / 2)
-        for i in range(n):
-            j = (i + 1) % n
-            self._oriented([a[i], a[j], b[j], b[i]], c, color)
-        for pts, z, on in ((a, -length / 2, caps[0]), (b, length / 2, caps[1])):
-            if not on:
-                continue
-            cc = c.copy()
-            cc[axis] += z
+        rings = [ring(t, r) for t, r in profile]
+        for k in range(len(profile) - 1):
+            mid = c.copy()
+            mid[axis] += 0.5 * (profile[k][0] + profile[k + 1][0])
             for i in range(n):
                 j = (i + 1) % n
-                self._oriented([cc, pts[i], pts[j], pts[j]], c, color)
+                self._oriented([rings[k][i], rings[k][j], rings[k + 1][j], rings[k + 1][i]], mid, color, spec)
+        for idx, on, out in ((0, caps[0], -1), (len(profile) - 1, caps[1], 1)):
+            if not on or profile[idx][1] <= 1e-6:
+                continue
+            cc = c.copy()
+            cc[axis] += profile[idx][0]
+            ref = cc.copy()
+            ref[axis] -= out * 1.0
+            for i in range(n):
+                j = (i + 1) % n
+                self._oriented([cc, rings[idx][i], rings[idx][j], rings[idx][j]], ref, color, spec)
 
-    def sphere(self, center, r: float, color, nlat: int = 8, nlon: int = 14) -> None:
+    def sphere(self, center, r, color, nlat: int | None = None, nlon: int | None = None, spec: float = 0.4) -> None:
+        nlat = nlat or (12 if self.hi else 6)
+        nlon = nlon or (24 if self.hi else 10)
+        rx, ry, rz = (r, r, r) if np.isscalar(r) else r
         c = np.asarray(center, float)
 
         def pt(la, lo):
-            return c + r * np.array([math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)])
+            return c + np.array([rx * math.cos(la) * math.cos(lo), ry * math.cos(la) * math.sin(lo), rz * math.sin(la)])
         for i in range(nlat):
             la0, la1 = -math.pi / 2 + math.pi * i / nlat, -math.pi / 2 + math.pi * (i + 1) / nlat
             for j in range(nlon):
                 lo0, lo1 = 2 * math.pi * j / nlon, 2 * math.pi * (j + 1) / nlon
-                self._oriented([pt(la0, lo0), pt(la0, lo1), pt(la1, lo1), pt(la1, lo0)], c, color)
+                self._oriented([pt(la0, lo0), pt(la0, lo1), pt(la1, lo1), pt(la1, lo0)], c, color, spec)
+
+    def prism(self, poly, axis: int, offset: float, thickness: float, color, spec: float = 0.3, origin=(0, 0, 0)) -> None:
+        """Konveks polygon (i planet vinkelrett på aksen) trukket ut langs aksen. poly = [(u, v), …]."""
+        u, v = [k for k in range(3) if k != axis]
+        o = np.asarray(origin, float)
+
+        def at(pu, pv, z):
+            p = o.copy()
+            p[axis], p[u], p[v] = o[axis] + z, o[u] + pu, o[v] + pv
+            return p
+        h = thickness / 2
+        top = [at(pu, pv, offset + h) for pu, pv in poly]
+        bot = [at(pu, pv, offset - h) for pu, pv in poly]
+        cen_u, cen_v = np.mean([q[0] for q in poly]), np.mean([q[1] for q in poly])
+        mid = at(cen_u, cen_v, offset)
+        for i in range(len(poly)):
+            j = (i + 1) % len(poly)
+            self._oriented([bot[i], bot[j], top[j], top[i]], mid, color, spec)
+        for pts, z, sgn in ((top, offset + h, 1), (bot, offset - h, -1)):
+            cc = at(cen_u, cen_v, z)
+            ref = at(cen_u, cen_v, offset)
+            for i in range(len(poly)):
+                j = (i + 1) % len(poly)
+                self._oriented([cc, pts[i], pts[j], pts[j]], ref, color, spec)
 
     def finish(self, name: str, **kw) -> Model:
         corners = np.array(self.quads)
+        normals = np.array(self.norms)
         pts = corners.reshape(-1, 3)
         radius = float(np.linalg.norm(pts, axis=1).max())
         # ekstrempunkter langs faste retninger: grunnlag for skyggen (konveks innhylling av få punkter)
@@ -138,82 +221,194 @@ class _Builder:
         dirs = rng.normal(size=(48, 3))
         dirs /= np.linalg.norm(dirs, axis=1)[:, None]
         hull = np.unique(pts[np.argmax(pts @ dirs.T, axis=0)], axis=0)
-        return Model(name, corners, np.array(self.norms), np.array(self.cols, float), radius, hull_pts=hull, **kw)
+        model = Model(name, corners, normals, np.array(self.cols, float), radius, hull_pts=hull, **kw)
+        if self.hi:
+            model.vnormals = _smooth_normals(corners, normals)
+            model.spec = np.array(self.specs)
+            model.uv, model.atlas = self._build_atlas()
+        return model
+
+    def _build_atlas(self):
+        """Teksturatlas: hvit stripe øverst (for ikke-teksturerte flater), så hver tekstur stablet under."""
+        white = 8
+        names = list(self.textures)
+        width = 1024
+        scaled = {n: self.textures[n].scaled(width, int(self.textures[n].height() * width / self.textures[n].width()),
+                                             QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation) for n in names}
+        total = white + sum(im.height() for im in scaled.values())
+        atlas = QtGui.QImage(width, total, QtGui.QImage.Format_RGB32)
+        atlas.fill(QtGui.QColor("white"))
+        p = QtGui.QPainter(atlas)
+        y = white
+        rects = {}
+        for n in names:
+            p.drawImage(0, y, scaled[n])
+            rects[n] = (y, y + scaled[n].height())
+            y += scaled[n].height()
+        p.end()
+        uv = np.zeros((len(self.quads), 4, 2))
+        uv[:] = (0.5 / width * 4, (white * 0.5) / total)                  # midt i den hvite stripen
+        for fi, tex in enumerate(self.texes):
+            if tex is None:
+                continue
+            y0, y1 = rects[tex]
+            # bilde-rad 0 = øverst i atlaset; v regnes fra toppen (vi laster opp uten vertikal speiling)
+            vt, vb = y0 / total, y1 / total
+            # hjørner (-1,-1),(1,-1),(1,1),(-1,1) i (u,v) = (x,y): v øker mot +y, som er OPP i bildet
+            uv[fi] = [(0, vb), (1, vb), (1, vt), (0, vt)]
+        return uv, atlas
 
 
-def build_board() -> Model:
-    b = _Builder()
-    b.box((0, 0, 0), BOARD_SIZE_MM, "#1f7a3a")                  # første boks => oversiden er flate nr. 5
-    for _n, c, s, col in BOARD_PARTS:
-        b.box(c, s, col)
+# ---------------------------------------------------------------------------------------------------------------------
+def build_board(hi: bool = False) -> Model:
+    b = _Builder(hi)
+    if hi:
+        b.textures["pcb"] = textures.pcb_top_texture()
+    b.box((0, 0, 0), BOARD_SIZE_MM, "#1f7a3a", spec=0.55, top_tex="pcb" if hi else None)   # første boks => oversiden er flate nr. 5
+    for name, c, s, col in BOARD_PARTS:
+        spec = 0.9 if col in ("#b8c0cc", "#c0c4cc", "#d9b44a") else (0.5 if col == "#5a606a" else 0.35)
+        b.box(c, s, col, spec=spec)
+    if hi:
+        b.box((-26.95, 0, 2.4), (0.15, 6.8, 1.4), "#0b0b0d", spec=0.1)               # USB-C-åpning
+        b.box((23.95, 0, 1.6), (0.15, 10.5, 1.0), "#0b0b0d", spec=0.1)               # microSD-spor
+        b.box((17.0, 0, 2.5), (12.5, 10.5, 0.25), "#9aa1ac", spec=0.9)                # SD-skjold
+        for x in (-9.0, -2.0, 5.0):                                                   # trykknapper
+            b.cylinder((x, 11.5, 2.9), 2, 1.0, 1.0, 1.0, "#8d939e", 16, spec=0.6)
+        rng = random.Random(4)                                                        # 0402-komponenter
+        keep = [(c, s) for _n, c, s, _col in BOARD_PARTS[:10]]
+        placed = 0
+        while placed < 46:
+            x, y = rng.uniform(-22, 9.5), rng.uniform(-13, 10)
+            if any(abs(x - c[0]) < s[0] / 2 + 1.2 and abs(y - c[1]) < s[1] / 2 + 1.2 for c, s in keep):
+                continue
+            rot = rng.choice((0, 90))
+            col = rng.choice(("#2b2420", "#8b7355", "#2b2420", "#c9c2b0"))
+            b.box((x, y, 0.95), (1.0, 0.5, 0.3), col, rot_z_deg=rot, spec=0.3)
+            placed += 1
+        b.cylinder((-17.0, -3.0, 1.9), 2, 1.5, 1.5, 2.2, "#25282f", 20, spec=0.5)        # elektrolytt
+        b.cylinder((-17.0, -3.0, 3.0), 2, 1.5, 1.5, 0.1, "#c9ccd2", 20, spec=0.8)
     return b.finish("Kretskort", top_face=5)
 
 
-def build_rocket() -> Model:
-    b = _Builder()
-    b.cylinder((0, 0, 0), 0, 8, 8, 64, "#e9edf3", 20)                      # skrog
-    b.cylinder((6, 0, 0), 0, 8.25, 8.25, 6, "#d9413b", 20, (False, False))   # stripe
-    b.cylinder((-14, 0, 0), 0, 8.25, 8.25, 3, "#2b3a55", 20, (False, False))
-    b.cylinder((42, 0, 0), 0, 8, 0.0, 20, "#d9413b", 20)                     # nesekjegle
-    b.cylinder((-37, 0, 0), 0, 4.5, 7.0, 10, "#454b57", 18)                   # dyse
-    for sgn in (-1, 1):                                                        # finner
-        b.box((-26, sgn * 13, 0), (14, 9, 0.9), "#2b3a55")
-        b.box((-26, 0, sgn * 13), (14, 0.9, 9), "#2b3a55")
-    b.sphere((18, 0, 7.4), 2.2, "#1b2a44", 5, 10)                              # vindu
+def build_rocket(hi: bool = False) -> Model:
+    b = _Builder(hi)
+    R = 8.0
+    body = [(-30, R), (28, R)]
+    ogive = []                                                                    # tangent-ogive nese
+    L, steps = 30.0, (14 if hi else 6)
+    rho = (R * R + L * L) / (2 * R)
+    for i in range(steps + 1):
+        x = L * i / steps
+        ogive.append((28 + x, max(0.0, math.sqrt(rho * rho - (L - x) ** 2) + R - rho)))
+    b.lathe((0, 0, 0), 0, body, "#eef1f6", spec=0.55, caps=(False, False))
+    b.lathe((0, 0, 0), 0, ogive, "#d9413b", spec=0.6)
+    for x0, x1, col in ((-12, -9, "#d9413b"), (3, 7, "#2b3a55"), (14, 15.5, "#2b3a55")):   # bånd
+        b.lathe((0, 0, 0), 0, [(x0, R + 0.2), (x1, R + 0.2)], col, spec=0.6, caps=(False, False))
+    b.lathe((0, 0, 0), 0, [(-30, 5.2), (-33, 5.0), (-37, 5.8), (-42, 7.2)], "#3d4350", spec=0.8, caps=(False, False))   # dysekjegle
+    b.lathe((0, 0, 0), 0, [(-42, 7.2), (-41.5, 6.8), (-34, 4.6)], "#15171c", spec=0.3, caps=(False, False))              # innside
+    b.cylinder((-30.5, 0, 0), 0, 8.4, 8.4, 2.0, "#2b3a55", caps=(True, True), spec=0.5)
+    fin = [(-4, 0), (6, 0), (6, 3), (3, 12), (-4, 14), (-6, 12), (-6, 3)] if hi else [(-6, 0), (6, 0), (0, 14)]
+    for sgn in (-1, 1):
+        # finne i XY-planet (±Y) og i XZ-planet (±Z)
+        b.prism([(x - 22, sgn * (y + 7.6)) for x, y in fin], 2, 0, 0.9, "#2b3a55", 0.5)
+        pts = [(x - 22, sgn * (y + 7.6)) for x, y in fin]
+        b.prism(pts, 1, 0, 0.9, "#2b3a55", 0.5)          # u=x, v=z-retning
+    b.sphere((18, 0, 7.4), (2.4, 2.4, 1.0), "#1b2a44", spec=0.9)                    # vindu
+    if hi:
+        for x in (-8, 14):                                                         # rail buttons
+            b.cylinder((x, 0, 9.0), 2, 1.0, 1.0, 1.6, "#9aa1ac", 12, spec=0.8)
+        b.cylinder((22, 0, 8.4), 2, 0.9, 0.9, 1.0, "#15171c", 12)
     return b.finish("Rakett", flame=((-42.0, 0.0, 0.0), (-1.0, 0.0, 0.0), 46.0, 6.0))
 
 
-def build_satellite() -> Model:
-    b = _Builder()
-    b.box((0, 0, 0), (30, 10, 10), "#c3a85a")                                # 3U-kropp
-    b.box((0, 0, 5.15), (28, 8.5, 0.4), "#2a2d36")
-    for sgn in (-1, 1):                                                       # solcellevinger i tre segmenter
-        b.box((0, sgn * 6.2, 0), (2, 2.4, 1.2), "#8e939c")                     # hengsel
+def build_satellite(hi: bool = False) -> Model:
+    b = _Builder(hi)
+    if hi:
+        b.textures["solar"] = textures.solar_texture()
+    b.box((0, 0, 0), (30, 10, 10), "#c9a84c", spec=0.75)                              # 3U-kropp med gullfolie
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            b.box((0, sx * 5.0, sy * 5.0), (30.4, 0.9, 0.9), "#aeb4be", spec=0.9)       # aluminiumsskinner
+    b.box((-15.2, 0, 0), (0.6, 10.2, 10.2), "#8d939e", spec=0.8)
+    b.box((15.2, 0, 0), (0.6, 10.2, 10.2), "#8d939e", spec=0.8)
+    b.box((0, 0, 5.15), (27, 8.2, 0.3), "#1c2230", spec=0.6)                           # topp-panel
+    for sgn in (-1, 1):                                                               # solcellevinger
+        b.cylinder((0, sgn * 5.6, 0), 0, 0.9, 0.9, 20, "#8e939c", spec=0.9)
         for k in range(3):
-            b.box((0, sgn * (11.5 + 13.5 * k), 0), (24, 13.0, 0.7), "#1d3f7d" if k % 2 == 0 else "#17336b")
-    b.cylinder((0, 0, 11), 2, 0.9, 0.9, 12, "#e0e3ea", 8)                    # antenne
-    b.cylinder((0, 0, 18), 2, 0.0, 6.5, 3.5, "#f2f4f8", 18)                  # parabol
-    b.cylinder((-17, 0, 0), 0, 2.5, 3.2, 4, "#555b66", 14)                   # thruster
-    b.sphere((16, 0, 0), 2.2, "#101521", 5, 10)                              # kamera/sensor
+            b.box((0, sgn * (11.5 + 13.2 * k), 0), (24, 12.8, 0.7), "#ffffff" if hi else "#1d3f7d", spec=0.9, top_tex="solar" if hi else None)
+            if not hi and k % 2:
+                pass
+    b.cylinder((0, 0, 11), 2, 0.9, 0.9, 12, "#e0e3ea", spec=0.8)                       # antenne
+    b.lathe((0, 0, 17.5), 2, [(-0.6, 0.0), (-0.3, 2.5), (0.5, 5.0), (1.5, 6.5)], "#f2f4f8", spec=0.8, caps=(False, False))
+    b.lathe((0, 0, 17.5), 2, [(1.5, 6.5), (1.0, 6.2), (0.2, 4.8), (-0.4, 2.4), (-0.6, 0.0)], "#c7cbd3", spec=0.5, caps=(False, False))
+    b.lathe((-17.5, 0, 0), 0, [(0.0, 2.0), (1.6, 3.4), (3.4, 4.2)], "#555b66", spec=0.8)                        # thruster
+    b.sphere((16, 0, 0), 2.2, "#101521", spec=0.9)                                    # kamera
+    if hi:
+        b.cylinder((15.7, 0, 0), 0, 2.8, 2.8, 0.8, "#2a2d36", 24, spec=0.7)
+        for k in range(2):
+            b.cylinder((-6 + 12 * k, 3.5, 5.7), 2, 0.5, 0.5, 8, "#c7cbd3", 8, spec=0.8)      # pisk-antenner
+        b.box((8, -2, 5.4), (3, 2, 0.4), "#20242f", spec=0.8)                          # solsensor
     return b.finish("Satellitt")
 
 
-def build_plane() -> Model:
-    b = _Builder()
-    b.cylinder((0, 0, 0), 0, 4.5, 4.5, 50, "#eef1f6", 18)                    # skrog
-    b.cylinder((30, 0, 0), 0, 4.5, 0.0, 10, "#d9413b", 18)                   # nese
-    b.cylinder((-32, 0, 0), 0, 4.5, 1.6, 14, "#eef1f6", 18)                  # hale
-    b.box((2, 0, -0.5), (14, 74, 1.1), "#cfd6e2")                             # vinger
-    b.box((-30, 0, 0.5), (8, 26, 0.9), "#cfd6e2")                             # haleplan
-    b.box((-30, 0, 6.5), (9, 1.0, 12), "#d9413b")                             # finne
-    for sgn in (-1, 1):
-        b.cylinder((6, sgn * 15, -3.5), 0, 2.4, 2.4, 11, "#8a909c", 14)       # motorer
-        b.box((2, sgn * 36.5, 1.5), (5, 1.0, 5), "#d9413b")                   # winglets
-    b.sphere((20, 0, 3.3), 3.0, "#1b2a44", 5, 10)                              # cockpit
+def build_plane(hi: bool = False) -> Model:
+    b = _Builder(hi)
+    prof = [(-34, 0.8), (-30, 1.8), (-20, 3.6), (-8, 4.5), (14, 4.5), (24, 3.9), (31, 2.4), (35.5, 0.0)]
+    b.lathe((0, 0, 0), 0, prof, "#eef1f6", spec=0.65, caps=(False, False))
+    b.lathe((0, 0, 0), 0, [(24, 3.92), (31, 2.42), (35.5, 0.0)], "#d9413b", spec=0.65, caps=(False, False))
+    for x0, x1 in ((-2, 1),):
+        b.lathe((0, 0, 0), 0, [(x0, 4.55), (x1, 4.55)], "#2b3a55", spec=0.6, caps=(False, False))
+    wing = [(-5, 0), (9, 0), (5, 37), (1.5, 37)]
+    for s in (-1, 1):
+        b.prism([(x, s * y) for x, y in wing], 2, -0.5, 1.0, "#cfd6e2", 0.7)
+        b.prism([(x - 31, s * y * 0.36) for x, y in [(-3, 0), (8, 0), (4, 13), (0.5, 13)]], 2, 0.4, 0.8, "#cfd6e2", 0.7)
+        b.prism([(3 + dx, 37.0 * s + s * dy) for dx, dy in [(0, 0), (4, 0), (1, 1.0), (0, 1.0)]], 2, 0, 0.6, "#d9413b", 0.6)
+        b.lathe((6, s * 14, -3.6), 0, [(-6, 1.2), (-4, 2.4), (3, 2.4), (5, 1.7)], "#8a909c", n=(24 if hi else 12), spec=0.8)
+        b.lathe((6, s * 14, -3.6), 0, [(5, 1.7), (5.3, 1.1)], "#15171c", n=(24 if hi else 12), spec=0.3, caps=(False, True))
+    b.prism([(-34 + x, z) for x, z in [(0, 0), (9, 0), (5, 13), (1, 13)]], 1, 0, 1.0, "#d9413b", 0.6, origin=(0, 0, 3.0))
+    b.sphere((19, 0, 3.4), (5.0, 2.4, 2.0), "#1b2a44", spec=0.95)                      # cockpit
+    if hi:
+        for x in (-12, 4, 22):
+            b.cylinder((x, 0, -4.4), 2, 0.55, 0.55, 2.0, "#8a909c", 10, spec=0.8)
+        b.sphere((30, 0, 0.6), 0.9, "#ffe9a8", spec=0.9)
     return b.finish("Fly")
 
 
-def build_drone() -> Model:
-    b = _Builder()
-    b.box((0, 0, 0), (16, 16, 4.5), "#2a2e38")
-    b.box((0, 0, 3.0), (12, 12, 1.6), "#c7ccd6")
+def build_drone(hi: bool = False) -> Model:
+    b = _Builder(hi)
+    b.box((0, 0, 0), (16, 16, 4.5), "#2a2e38", spec=0.5)
+    b.sphere((0, 0, 2.2), (7.5, 7.5, 3.0), "#c7ccd6", spec=0.8)
     for ang in (45, -45):
-        b.box((0, 0, 0), (56, 3.2, 1.6), "#454b57", rot_z_deg=ang)
+        b.box((0, 0, 0), (56, 3.2, 1.6), "#454b57", rot_z_deg=ang, spec=0.5)
     for sx in (-1, 1):
         for sy in (-1, 1):
             x, y = sx * 19.8, sy * 19.8
-            b.cylinder((x, y, 1.8), 2, 2.4, 2.4, 3.5, "#1b1d24", 12)
-            b.cylinder((x, y, 4.2), 2, 11, 11, 0.6, "#d9413b" if sx > 0 else "#e9edf3", 22)   # propeller (røde foran)
-    b.sphere((9, 0, -1.5), 2.6, "#10131a", 5, 10)                              # kamera
+            b.cylinder((x, y, 1.8), 2, 2.6, 2.6, 3.8, "#1b1d24", 20, spec=0.7)
+            b.cylinder((x, y, 4.0), 2, 0.7, 0.7, 1.2, "#9aa1ac", 12, spec=0.9)
+            col = "#d9413b" if sx > 0 else "#e9edf3"
+            for rot in (0, 90):                                                    # to-blads propell
+                a = math.radians(rot + 25)
+                R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+                blade = [R @ np.array(pt) for pt in ((0, -1.0), (11.5, -1.6), (11.5, 1.3), (0, 1.0), (-11.5, 1.6), (-11.5, -1.3))]
+                b.prism([(float(q[0]), float(q[1])) for q in blade], 2, 4.7, 0.35, col, 0.4, origin=(x, y, 0))
+    b.sphere((9, 0, -1.5), 2.6, "#10131a", spec=0.9)                                # kamera
+    if hi:
+        for sx in (-1, 1):
+            b.box((sx * 5, 6.5, -2.8), (1.0, 1.0, 2.2), "#1b1d24", spec=0.3)
+            b.box((sx * 5, -6.5, -2.8), (1.0, 1.0, 2.2), "#1b1d24", spec=0.3)
+        b.sphere((19.8, 19.8, -0.2), 0.8, "#4cff7d", spec=0.9)
+        b.sphere((19.8, -19.8, -0.2), 0.8, "#ff4c4c", spec=0.9)
+        b.cylinder((9.8, 0, -1.5), 0, 2.0, 2.0, 0.6, "#2a2d36", 20, spec=0.8)
     return b.finish("Drone")
 
 
 MODEL_BUILDERS = {"Kretskort": build_board, "Rakett": build_rocket, "Satellitt": build_satellite,
                   "Fly": build_plane, "Drone": build_drone}
-_CACHE: dict[str, Model] = {}
+_CACHE: dict[tuple, Model] = {}
 
 
-def get_model(name: str) -> Model:
-    if name not in _CACHE:
-        _CACHE[name] = MODEL_BUILDERS[name]()
-    return _CACHE[name]
+def get_model(name: str, hi: bool = False) -> Model:
+    key = (name, hi)
+    if key not in _CACHE:
+        _CACHE[key] = MODEL_BUILDERS[name](hi)
+    return _CACHE[key]

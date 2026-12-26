@@ -26,6 +26,10 @@ class Environment:
     name = ""
     light = LIGHT_STUDIO
     shadow = True
+    light_col = (1.0, 0.97, 0.92)       # GPU-belysning: lysfarge, himmel-/gulvtone for omgivelseslys og kantlys
+    sky = (0.55, 0.62, 0.78)
+    ground = (0.16, 0.18, 0.24)
+    rim = (0.40, 0.60, 1.00)
 
     def __init__(self) -> None:
         self._bg_key = None
@@ -77,6 +81,10 @@ class Space(Environment):
     name = "Verdensrom"
     light = SUN_DIR
     shadow = False
+    light_col = (1.15, 1.05, 0.9)
+    sky = (0.12, 0.16, 0.30)
+    ground = (0.10, 0.30, 0.70)         # lys fra planeten under
+    rim = (0.45, 0.75, 1.00)
 
     PLANET_DIR = np.array([-0.25, 0.35, -0.9]) / np.linalg.norm([-0.25, 0.35, -0.9])
     MOON_DIR = np.array([0.55, 0.75, 0.35]) / np.linalg.norm([0.55, 0.75, 0.35])
@@ -158,6 +166,10 @@ class Space(Environment):
 
 class NeonRoom(Environment):
     name = "Neon-rom"
+    light_col = (0.85, 0.95, 1.0)
+    sky = (0.20, 0.35, 0.60)
+    ground = (0.40, 0.12, 0.45)
+    rim = (0.95, 0.30, 0.95)
 
     def __init__(self) -> None:
         super().__init__()

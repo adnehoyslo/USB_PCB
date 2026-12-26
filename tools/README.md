@@ -55,3 +55,10 @@ Test mot fysisk simulert bevegelse: `python3 -m unittest pc_app.test_estimator p
 `python3 -m pc_app.main --view cockpit` (eller velg «Cockpit» i Visning): 3D-kortet med skygge, stjernehimmel, orienteringsspor,
 HUD med kunstig horisont, yaw-skive, målere (|a|, |ω|, fart), strøm/temperatur og sparklinjer.
 Taster (klikk i bildet først): A = auto-rotér, T = spor av/på, V = alle vektorpiler av/på, 1/2/3 = kamera (skrå/oppefra/fra siden), R = nullstill kamera.
+
+### GPU-tegning (OpenGL)
+
+Modellen kan tegnes på GPU-en (avkryssingsboks «GPU» i verktøylinjen over 3D-visningen): per-piksel-lys med glansfelt, glatte
+flater, 4× kantutjevning, teksturer (PCB-spor/silkscreen, solceller) og høyere detaljnivå. Krever `pip install moderngl`
+(står i `requirements.txt`) og OpenGL 3.3. Starter OpenGL ikke, faller programmet automatisk tilbake til CPU-tegning
+(QPainter, lavere detaljnivå). Tving CPU med miljøvariabelen `USB_PCB_RENDERER=cpu`.
