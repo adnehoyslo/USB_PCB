@@ -19,26 +19,12 @@ from PySide6 import QtCore, QtGui
 
 from . import textures
 
-BOARD_SIZE_MM = (50.0, 30.0, 1.6)    # lengde (X), bredde (Y), tykkelse (Z)
-# (navn, senter [mm] relativt kortets midte, størrelse [mm], farge). Grov skisse: juster til ekte kort ved behov.
-BOARD_PARTS = [
-    ("USB-C", (-22.5, 0.0, 2.4), (9.0, 8.5, 3.2), "#b8c0cc"),
-    ("microSD", (17.0, 0.0, 1.6), (14.0, 12.0, 1.6), "#5a606a"),
-    ("IMU", (3.0, 6.0, 1.0), (3.0, 2.5, 0.8), "#1b1b1f"),
-    ("MCU", (-4.0, -3.0, 1.0), (7.0, 7.0, 1.0), "#1b1b1f"),
-    ("INA236 VBUS", (-14.0, 8.0, 1.0), (2.0, 2.0, 0.8), "#1b1b1f"),
-    ("INA236 trimmer", (-14.0, -8.0, 1.0), (2.0, 2.0, 0.8), "#1b1b1f"),
-    ("krystall", (-10.0, -9.5, 1.0), (3.2, 1.6, 0.8), "#c0c4cc"),
-    ("bryter 1", (-9.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
-    ("bryter 2", (-2.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
-    ("bryter 3", (5.0, 11.5, 1.6), (4.0, 3.0, 1.6), "#2b2d33"),
-    ("LED1", (8.0, -11.0, 1.0), (1.6, 0.9, 0.5), "#8a3b3b"),
-    ("LED2", (10.5, -11.0, 1.0), (1.6, 0.9, 0.5), "#3b8a4a"),
-    ("LED3", (13.0, -11.0, 1.0), (1.6, 0.9, 0.5), "#3b5a8a"),
-] + [(f"pad{k}", (-14.0 + 2.2 * k, 14.0, 0.85), (1.2, 1.4, 0.1), "#d9b44a") for k in range(12)]
-LED2_POS = (10.5, -11.0, 1.4)
-TOP_Z = BOARD_SIZE_MM[2] / 2
-TRACES, HOLES = textures.TRACES, textures.HOLES      # brukes av CPU-tegningens dekor
+from . import board_layout as bl
+
+BOARD_SIZE_MM = (bl.BOARD_MM, bl.BOARD_MM, bl.BOARD_T)
+LED2_POS = bl.LED2_POS
+TOP_Z = bl.BOARD_T / 2
+TRACES, HOLES = [], bl.HOLES                       # CPU-tegningens dekor
 
 
 @dataclass
@@ -98,6 +84,7 @@ class _Builder:
         self.texes: list[str | None] = []
         self.emiss: list[float] = []
         self.cur_emis = 0.0
+        self.planar: dict[int, tuple] = {}
         self.textures: dict[str, QtGui.QImage] = {}
 
     def _add(self, quad, n, color, spec=0.25, tex=None) -> None:
@@ -275,7 +262,7 @@ class _Builder:
         """Teksturatlas: hvit stripe øverst (for ikke-teksturerte flater), så hver tekstur stablet under."""
         white = 8
         names = list(self.textures)
-        width = 1024
+        width = 2048 if any(i.width() > 1400 for i in self.textures.values()) else 1024
         scaled = {n: self.textures[n].scaled(width, int(self.textures[n].height() * width / self.textures[n].width()),
                                              QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation) for n in names}
         total = white + sum(im.height() for im in scaled.values())
@@ -290,11 +277,19 @@ class _Builder:
             y += scaled[n].height()
         p.end()
         uv = np.zeros((len(self.quads), 4, 2))
+        planar = self.planar
         uv[:] = (0.5 / width * 4, (white * 0.5) / total)                  # midt i den hvite stripen
         for fi, tex in enumerate(self.texes):
             if tex is None:
                 continue
             y0, y1 = rects[tex]
+            if fi in planar:
+                sx_, sy_ = planar[fi]
+                vt, vb = y0 / total, y1 / total
+                for k in range(4):
+                    x, y = self.quads[fi][k][0], self.quads[fi][k][1]
+                    uv[fi, k] = (x / sx_ + 0.5, vt + (0.5 - y / sy_) * (vb - vt))
+                continue
             # bilde-rad 0 = øverst i atlaset; v regnes fra toppen (vi laster opp uten vertikal speiling)
             vt, vb = y0 / total, y1 / total
             # hjørner (-1,-1),(1,-1),(1,1),(-1,1) i (u,v) = (x,y): v øker mot +y, som er OPP i bildet
@@ -303,33 +298,104 @@ class _Builder:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+def _rot(c, local, deg):
+    a = math.radians(deg)
+    return (c[0] + local[0] * math.cos(a) - local[1] * math.sin(a), c[1] + local[0] * math.sin(a) + local[1] * math.cos(a))
+
+
+def _rounded_rect(half: float, r: float, seg: int = 7):
+    pts = []
+    for cx, cy, a0 in ((half - r, half - r, 0), (-half + r, half - r, 90), (-half + r, -half + r, 180), (half - r, -half + r, 270)):
+        for i in range(seg + 1):
+            a = math.radians(a0 + 90 * i / seg)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
 def build_board(hi: bool = False) -> Model:
+    """Det ekte kortet (50 x 50 mm) etter skjermbilde av PCB-en; se board_layout.py."""
     b = _Builder(hi)
+    T = bl.BOARD_T
+    zt = T / 2                                              # oversiden
     if hi:
         b.textures["pcb"] = textures.pcb_top_texture()
-    b.box((0, 0, 0), BOARD_SIZE_MM, "#1f7a3a", spec=0.38, top_tex="pcb" if hi else None, bevel=0.0)   # første boks => oversiden er flate nr. 5
-    for name, c, s, col in BOARD_PARTS:
-        spec = 0.9 if col in ("#b8c0cc", "#c0c4cc", "#d9b44a") else (0.5 if col == "#5a606a" else 0.35)
-        b.box(c, s, col, spec=spec)
+        outline = _rounded_rect(bl.BOARD_MM / 2, bl.CORNER_R)
+        n = len(outline)
+        for i in range(n):
+            j = (i + 1) % n
+            q = [(*outline[i], -zt), (*outline[j], -zt), (*outline[j], zt), (*outline[i], zt)]
+            b._oriented(q, np.zeros(3), "#1c4146", 0.4)
+        for i in range(n):
+            j = (i + 1) % n
+            q = [(0, 0, zt), (*outline[i], zt), (*outline[j], zt), (*outline[j], zt)]
+            b._add(q, (0, 0, 1), "#ffffff", 0.45, "pcb")
+            b.planar[len(b.quads) - 1] = (bl.BOARD_MM, bl.BOARD_MM)
+            b._oriented([(0, 0, -zt), (*outline[i], -zt), (*outline[j], -zt), (*outline[j], -zt)], np.zeros(3), "#1c4146", 0.4)
+    else:
+        b.box((0, 0, 0), BOARD_SIZE_MM, "#1c4146", spec=0.4, bevel=0.0)       # første boks => oversiden er flate nr. 5
+    IC, SIL, GOLD = "#17181b", "#aeb3ba", "#d4af37"
+
+    def part(name, color, spec=0.35, dz=0.0, scale=(1, 1, 1), hmul=1.0):
+        c, s, h = bl.PARTS[name]
+        b.box((c[0], c[1], zt + h * hmul / 2 + dz), (s[0] * scale[0], s[1] * scale[1], h * hmul * scale[2]), color, spec=spec)
+        return c, s, h
+
+    # --- store deler ---
+    c, s, h = part("usbc", SIL, 0.9)
     if hi:
-        b.box((-26.95, 0, 2.4), (0.15, 6.8, 1.4), "#0b0b0d", spec=0.1)               # USB-C-åpning
-        b.box((23.95, 0, 1.6), (0.15, 10.5, 1.0), "#0b0b0d", spec=0.1)               # microSD-spor
-        b.box((17.0, 0, 2.5), (12.5, 10.5, 0.25), "#9aa1ac", spec=0.9)                # SD-skjold
-        for x in (-9.0, -2.0, 5.0):                                                   # trykknapper
-            b.cylinder((x, 11.5, 2.9), 2, 1.0, 1.0, 1.0, "#8d939e", 16, spec=0.6)
-        rng = random.Random(4)                                                        # 0402-komponenter
-        keep = [(c, s) for _n, c, s, _col in BOARD_PARTS[:10]]
-        placed = 0
-        while placed < 46:
-            x, y = rng.uniform(-22, 9.5), rng.uniform(-13, 10)
-            if any(abs(x - c[0]) < s[0] / 2 + 1.2 and abs(y - c[1]) < s[1] / 2 + 1.2 for c, s in keep):
-                continue
-            rot = rng.choice((0, 90))
-            col = rng.choice(("#2b2420", "#8b7355", "#2b2420", "#c9c2b0"))
-            b.box((x, y, 0.95), (1.0, 0.5, 0.3), col, rot_z_deg=rot, spec=0.3)
-            placed += 1
-        b.cylinder((-17.0, -3.0, 1.9), 2, 1.5, 1.5, 2.2, "#25282f", 20, spec=0.5)        # elektrolytt
-        b.cylinder((-17.0, -3.0, 3.0), 2, 1.5, 1.5, 0.1, "#c9ccd2", 20, spec=0.8)
+        b.box((c[0] + s[0] / 2 - 0.05, c[1], zt + h / 2), (0.15, s[1] * 0.78, h * 0.4), "#0b0b0d", spec=0.1)
+        b.box((c[0] + s[0] / 2 - 0.3, c[1], zt + h / 2), (0.3, s[1] * 0.70, 0.5), "#2a2c31", spec=0.3)
+    c, s, h = part("sd", "#8a9099", 0.85)
+    if hi:
+        b.box((c[0] + s[0] / 2 - 0.05, c[1] - 0.5, zt + 0.7), (0.15, s[1] * 0.74, 0.9), "#0b0b0d", spec=0.1)
+        b.box((c[0] - s[0] / 2 + 0.2, c[1] + 1.0, zt + h + 0.02), (0.6, 4.2, 0.04), GOLD, spec=0.9)
+        for k in range(4):
+            b.box((c[0] - s[0] / 2 + 1.7 + k * 0.9, c[1] + s[1] / 2 - 1.2, zt + h + 0.02), (0.5, 1.6, 0.04), GOLD, spec=0.9)
+    c, s, h = part("dip", "#2f323a", 0.4)
+    if hi:
+        for k, dy in enumerate((-2.6, 0.0, 2.6)):
+            b.box((c[0] - 0.4, c[1] + dy, zt + h + 0.15), (3.0, 1.7, 0.3), "#e8e8ea", spec=0.5)
+            b.box((c[0] + s[0] / 2 + 0.3, c[1] + dy, zt + 0.35), (1.4, 1.4, 0.5), "#c88a2a", spec=0.8)
+    c, s, h = part("header", "#1a1b1f", 0.3)
+    if hi:
+        b.box((c[0], c[1], zt + h + 0.02), (s[0] - 1.2, s[1] - 1.4, 0.05), "#0b0b0d", spec=0.2)
+        for r in range(2):
+            for k in range(5):
+                b.box((c[0] + (k - 2) * 2.0, c[1] + (r - 0.5) * 2.0, zt + h - 0.6), (0.7, 0.7, 2.0), GOLD, spec=0.9)
+    for name in ("btn_rst", "btn_usr"):
+        c, s, h = part(name, "#9ea2a9", 0.85)
+        b.cylinder((c[0], c[1], zt + h + 0.4), 2, 2.2, 2.2, 0.8, "#16171a", 28 if hi else 12, spec=0.3)
+    c, s, h = part("marking", IC, 0.3)
+    for name in ("tssop", "soic_a", "soic_b", "soic_c", "sot", "sq", "chip_l"):
+        part(name, IC, 0.3)
+    c, s, h = part("sensor", "#d7dbe6", 0.5)
+    # --- MCU LQFP32 (rotert) ---
+    mc, mb = bl.MCU_C, bl.MCU_BODY
+    b.box((mc[0], mc[1], zt + 0.8), (mb, mb, 1.4), IC, rot_z_deg=bl.MCU_ROT, spec=0.3)
+    if hi:
+        for side in range(4):
+            for k in range(8):
+                lx, ly = mb / 2 + 0.7, (k - 3.5) * 0.8
+                wx, wy = _rot(mc, (lx, ly), bl.MCU_ROT + side * 90)
+                b.box((wx, wy, zt + 0.15), (1.5, 0.3, 0.2), GOLD, rot_z_deg=bl.MCU_ROT + side * 90, spec=0.85, bevel=0.0)
+        px, py = _rot(mc, (-2.4, 2.4), bl.MCU_ROT)
+        b.cylinder((px, py, zt + 1.52), 2, 0.35, 0.35, 0.05, "#c9ccd2", 10, spec=0.5)
+    # --- lysdioder ---
+    b.box((*bl.LED_R, zt + 0.35), (1.7, 1.0, 0.6), "#c0392b", spec=0.6)
+    b.cur_emis = 0.5
+    b.box((*bl.LED_G, zt + 0.35), (1.7, 1.0, 0.6), "#35c46b", spec=0.6)
+    b.cur_emis = 0.0
+    # --- passive komponenter ---
+    cols = {"c": ("#d8d2c2", 0.3), "t": ("#d9902b", 0.45), "r": ("#222428", 0.3)}
+    for x, y, rot, kind in bl.PASSIVES:
+        col, sp = cols[kind]
+        sx_, sy_ = (2.0, 1.2) if kind != "t" else (3.2, 1.6)
+        hh = 0.55 if kind != "t" else 1.4
+        b.box((x, y, zt + hh / 2), (sx_, sy_, hh), col, rot_z_deg=rot, spec=sp)
+        if hi and kind != "t":
+            for sgn in (-1, 1):
+                ex, ey = _rot((x, y), (sgn * (sx_ / 2 - 0.2), 0), rot)
+                b.box((ex, ey, zt + hh / 2), (0.4, sy_ + 0.05, hh + 0.03), "#b9bcc2", rot_z_deg=rot, spec=0.85, bevel=0.0)
     return b.finish("Kretskort", top_face=5)
 
 

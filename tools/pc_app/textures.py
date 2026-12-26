@@ -19,91 +19,79 @@ OUTLINES = [("U1", (-4.0, -3.0), (7.0, 7.0)), ("U2", (3.0, 6.0), (3.0, 2.5)), ("
             ("SW2", (-2.0, 11.5), (4.0, 3.0)), ("SW3", (5.0, 11.5), (4.0, 3.0)), ("D1", (8.0, -11.0), (1.6, 0.9)),
             ("D2", (10.5, -11.0), (1.6, 0.9)), ("D3", (13.0, -11.0), (1.6, 0.9))]
 
-PX_PER_MM = 36
-BOARD_W_MM, BOARD_H_MM = 50.0, 30.0
+PX_PER_MM = 30
+BOARD_W_MM, BOARD_H_MM = 50.0, 50.0
 
 
 def pcb_top_texture() -> QtGui.QImage:
-    w, h = int(BOARD_W_MM * PX_PER_MM), int(BOARD_H_MM * PX_PER_MM)
+    """Oversiden av det ekte kortet (50 x 50 mm): mørk bluegrønn loddemaske, spor, gullkant, hull og silkscreen."""
+    from . import board_layout as bl
+    w = h = int(BOARD_W_MM * PX_PER_MM)
     img = QtGui.QImage(w, h, QtGui.QImage.Format_RGB32)
     p = QtGui.QPainter(img)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     p.setRenderHint(QtGui.QPainter.TextAntialiasing)
-    g = QtGui.QLinearGradient(0, 0, w, h)                                     # loddemaske
-    g.setColorAt(0, QtGui.QColor("#1b6b33"))
-    g.setColorAt(1, QtGui.QColor("#23823d"))
+    g = QtGui.QLinearGradient(0, 0, w, h)
+    g.setColorAt(0, QtGui.QColor(28, 66, 70))
+    g.setColorAt(1, QtGui.QColor(24, 58, 64))
     p.fillRect(0, 0, w, h, g)
     rng = random.Random(5)
     p.setPen(QtCore.Qt.NoPen)
-    for _ in range(2200):                                                     # svak støy/struktur
-        p.setBrush(QtGui.QColor(255, 255, 255, rng.randint(0, 9)) if rng.random() < 0.5 else QtGui.QColor(0, 0, 0, rng.randint(0, 12)))
-        p.drawRect(rng.randrange(w), rng.randrange(h), rng.randint(2, 9), rng.randint(2, 9))
+    for _ in range(3500):
+        p.setBrush(QtGui.QColor(255, 255, 255, rng.randint(0, 8)) if rng.random() < 0.5 else QtGui.QColor(0, 0, 0, rng.randint(0, 12)))
+        p.drawRect(rng.randrange(w), rng.randrange(h), rng.randint(2, 12), rng.randint(2, 12))
     p.translate(w / 2, h / 2)
-    p.scale(PX_PER_MM, -PX_PER_MM)                                            # mm, y opp
-    # kobberflate (jordplan) langs kantene
-    p.setBrush(QtGui.QColor(60, 160, 85, 70))
-    p.drawRect(QtCore.QRectF(-24.4, -14.4, 48.8, 2.2))
-    p.drawRect(QtCore.QRectF(-24.4, 12.2, 48.8, 2.2))
-    # spor
-    pen = QtGui.QPen(QtGui.QColor(105, 205, 130, 230), 0.42, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+    p.scale(PX_PER_MM, -PX_PER_MM)
+    # spor (kobber under masken: litt lysere enn masken)
     p.setBrush(QtCore.Qt.NoBrush)
-    p.setPen(pen)
-    for line in TRACES:
+    for i, line in enumerate(bl.traces()):
+        width = 0.22 if i % 6 else 0.45
+        p.setPen(QtGui.QPen(QtGui.QColor(54, 108, 108, 255), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
         p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in line]))
-    # vias
     p.setPen(QtCore.Qt.NoPen)
-    for line in TRACES:
-        for x, y in (line[0], line[-1]):
-            p.setBrush(QtGui.QColor("#d9b44a"))
-            p.drawEllipse(QtCore.QPointF(x, y), 0.45, 0.45)
-            p.setBrush(QtGui.QColor("#0d3a1a"))
-            p.drawEllipse(QtCore.QPointF(x, y), 0.18, 0.18)
-    # pads under komponentene
-    p.setBrush(QtGui.QColor("#d9b44a"))
-    for name, (cx, cy), (sx, sy) in OUTLINES:
-        if name == "U1":                                                      # QFN-pads rundt MCU
-            for k in range(12):
-                t = -3.0 + k * 0.55
-                for (px, py, pw, ph) in ((t, -3.0 + 3.6, 0.28, 0.8), (t, -3.0 - 3.6, 0.28, 0.8), (cx - 3.6, cy + t, 0.8, 0.28), (cx + 3.6, cy + t, 0.8, 0.28)):
-                    p.drawRect(QtCore.QRectF(cx + px - 0.14 if pw < 0.5 else px - 0.4, py - 0.4 if pw < 0.5 else py - 0.14, pw, ph))
-        else:
-            p.drawRect(QtCore.QRectF(cx - sx / 2 - 0.5, cy - 0.4, 0.7, 0.8))
-            p.drawRect(QtCore.QRectF(cx + sx / 2 - 0.2, cy - 0.4, 0.7, 0.8))
-    for k in range(12):                                                       # kontaktrad langs øvre kant
-        p.drawRoundedRect(QtCore.QRectF(-14.0 + 2.2 * k - 0.6, 13.3, 1.2, 1.4), 0.25, 0.25)
-        p.setBrush(QtGui.QColor("#0d3a1a"))
-        p.drawEllipse(QtCore.QPointF(-14.0 + 2.2 * k, 14.0), 0.3, 0.3)
-        p.setBrush(QtGui.QColor("#d9b44a"))
-    # monteringshull
-    for x, y in HOLES:
-        p.setBrush(QtGui.QColor("#d9b44a"))
-        p.drawEllipse(QtCore.QPointF(x, y), 1.9, 1.9)
-        p.setBrush(QtGui.QColor("#0b0f0c"))
-        p.drawEllipse(QtCore.QPointF(x, y), 1.25, 1.25)
-    # silkscreen: omriss, tekst
-    p.setPen(QtGui.QPen(QtGui.QColor(240, 243, 238, 230), 0.14))
+    for line in bl.traces()[::3]:                                              # vias
+        x, y = line[-1]
+        p.setBrush(QtGui.QColor(190, 160, 70))
+        p.drawEllipse(QtCore.QPointF(x, y), 0.32, 0.32)
+        p.setBrush(QtGui.QColor(14, 30, 32))
+        p.drawEllipse(QtCore.QPointF(x, y), 0.13, 0.13)
+    # gullkant langs brettkanten
+    path = QtGui.QPainterPath()
+    path.addRoundedRect(QtCore.QRectF(-24.55, -24.55, 49.1, 49.1), bl.CORNER_R - 0.1, bl.CORNER_R - 0.1)
+    p.setPen(QtGui.QPen(QtGui.QColor(214, 176, 62), 0.6))
     p.setBrush(QtCore.Qt.NoBrush)
-    for name, (cx, cy), (sx, sy) in OUTLINES:
-        p.drawRect(QtCore.QRectF(cx - sx / 2 - 0.5, cy - sy / 2 - 0.5, sx + 1.0, sy + 1.0))
-    p.setBrush(QtGui.QColor(240, 243, 238, 230))
-    p.drawEllipse(QtCore.QPointF(-7.6, -6.6), 0.28, 0.28)                       # pinne 1 på MCU
-    p.save()
-    p.scale(0.1, -0.1)                                                         # tekst: y opp -> snu
-    f = QtGui.QFont("Consolas")
+    p.drawPath(path)
+    # monteringshull med gullring
+    for hx, hy in bl.HOLES:
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(214, 176, 62))
+        p.drawEllipse(QtCore.QPointF(hx, hy), bl.HOLE_RING_R, bl.HOLE_RING_R)
+        p.setBrush(QtGui.QColor(8, 14, 16))
+        p.drawEllipse(QtCore.QPointF(hx, hy), bl.HOLE_R, bl.HOLE_R)
+    # silkscreen
+    f = QtGui.QFont("DejaVu Sans")
+    f.setPixelSize(13)
     f.setBold(True)
-    f.setPixelSize(24)
     p.setFont(f)
-    p.setPen(QtGui.QColor(245, 247, 243))
-    p.drawText(QtCore.QPointF(-228, -128), "USB_PCB")
-    f.setPixelSize(9)
-    f.setBold(False)
-    p.setFont(f)
-    p.drawText(QtCore.QPointF(-228, -139), "rev A · STM32G431 · BMI270 · 2×INA236")
-    f.setPixelSize(10)
-    p.setFont(f)
-    for name, (cx, cy), (sx, sy) in OUTLINES:
-        p.drawText(QtCore.QPointF((cx - sx / 2 - 0.3) * 10, -(cy + sy / 2 + 0.9) * 10), name)
-    p.restore()
+    p.setPen(QtGui.QColor(232, 238, 236))
+
+    def label(text, px, py, rot=0.0):
+        x, y = bl.mm(px, py)
+        p.save()
+        p.translate(x, y)
+        p.scale(0.1, -0.1)
+        p.rotate(-rot)
+        p.drawText(QtCore.QPointF(0, 0), text)
+        p.restore()
+    label("RST1", 40, 85)
+    label("VCC", 187, 62, -90)
+    label("3V3", 225, 62, -90)
+    label("USR1", 105, 540, -90)
+    label("USR2", 148, 540, -90)
+    label("USR3", 190, 540, -90)
+    label("ON", 30, 300, -90)
+    for txt, py in (("3", 228), ("2", 262), ("1", 296)):
+        label(txt, 140, py)
     p.end()
     return img
 

@@ -26,12 +26,8 @@ from .models3d import LED2_POS, MODEL_BUILDERS, TOP_Z, get_model
 AXIS_MAP = np.eye(3)
 
 # Spor og tekst på kortets overside (kortkoordinater i mm), tegnes flatt på kortet
-TRACES = [
-    [(-4, -3), (-4, -9), (-10, -9.5)], [(-4, 0), (3, 0), (3, 6)], [(0, -3), (8, -3), (8, -11)], [(0, -1), (10.5, -1), (10.5, -11)],
-    [(-7, -3), (-14, -3), (-14, -8)], [(-7, 0), (-14, 0), (-14, 8)], [(-2, 0.5), (-2, 11.5)], [(2, 1), (2, 6)],
-    [(4, -3), (13, -3), (13, -11)], [(-4, 0.5), (-9, 6), (-9, 11.5)], [(5, 0), (5, 11.5)], [(1, 0), (17, 0)],
-]
-HOLES = [(-23.0, 12.5), (23.0, 12.5), (-23.0, -12.5), (23.0, -12.5)]
+TRACES = []
+from .board_layout import HOLES  # noqa: E402
 
 MAX_EXTRAPOLATION_S = 0.04     # lengste tid vi gjetter frem i tid (hvis data uteblir, fryser modellen heller)
 PIPELINE_LEAD_S = 0.004        # typisk forsinkelse USB + parsing som ikke er synlig på PC-klokka
