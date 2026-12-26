@@ -18,6 +18,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtOpenGLWidgets, QtWidgets
 
 from .environments import ENVIRONMENTS
+from .gl_renderer_envs import GL_ENVS
 from .estimator import quat_to_R
 from .models3d import LED2_POS, MODEL_BUILDERS, TOP_Z, get_model
 
@@ -69,13 +70,15 @@ class SceneBase:
     """All logikk for 3D-scenen. Blandes inn i en Qt-widget: Scene3D (QPainter, CPU) eller GLScene3D (OpenGL, GPU)."""
 
     HI_DETAIL = False
+    IS_GL = False
+    ENV_NAMES = list(ENVIRONMENTS)
     STATE = ("azimuth", "elevation", "zoom", "R0", "omega_body", "t_state", "axis_world", "rate_dps", "vel_world",
              "arrows", "flame_level", "show_trail", "auto_orbit", "sd_logging", "hud", "_trail", "_trail_t",
              "_model_name", "_env_name")
 
     def __init__(self) -> None:
         super().__init__()
-        self._model_name, self._env_name = "Kretskort", "Studio"
+        self._model_name, self._env_name = "Kretskort", self.ENV_NAMES[0] if self.IS_GL else "Studio"
         self.setMinimumSize(380, 300)
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self.azimuth = math.radians(-50)
@@ -89,7 +92,7 @@ class SceneBase:
         self.rate_dps = 0.0
         self.vel_world = np.zeros(3)
         self.model = get_model("Kretskort", self.HI_DETAIL)
-        self.env = ENVIRONMENTS["Studio"]
+        self.env = None if self.IS_GL else ENVIRONMENTS["Studio"]
         self.scale = self.model.radius / 29.2        # skalerer piler, rutenett m.m. etter modellstørrelse
         self.ground_z = -0.85 * self.model.radius
         self.arrows = {k: True for k, _ in ARROW_KINDS}
@@ -110,12 +113,15 @@ class SceneBase:
         self.ground_z = -0.85 * self.model.radius
         self._trail.clear()
         if reset_zoom:
-            self.zoom = self.model.zoom_hint
+            self.zoom = self.model.zoom_hint * (0.68 if self.IS_GL else 1.0)
         self.update()
 
     def set_env(self, name: str) -> None:
+        if name not in self.ENV_NAMES:
+            name = self.ENV_NAMES[0]
         self._env_name = name
-        self.env = ENVIRONMENTS[name]
+        if not self.IS_GL:
+            self.env = ENVIRONMENTS[name]
         self.update()
 
     def set_arrow(self, kind: str, on: bool) -> None:
@@ -281,16 +287,20 @@ class SceneBase:
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         f, right, up = self._basis()
         R = self._current_R()
-        self.env.draw(self, p, f, right, up, R)
+        if self.IS_GL:
+            self._draw_gl_scene(p, R, f, right, up)
+        else:
+            self.env.draw(self, p, f, right, up, R)
         if self.show_trail:
             self._draw_trail(p, R, right, up)
 
         m = self.model
-        self._draw_model(p, R, f, right, up)
-        if m.top_face is not None:
-            self._draw_led_glow(p, R, right, up)
-        if m.flame is not None:
-            self._draw_flame(p, R, right, up)
+        if not self.IS_GL:
+            self._draw_model(p, R, f, right, up)
+            if m.top_face is not None:
+                self._draw_led_glow(p, R, right, up)
+            if m.flame is not None:
+                self._draw_flame(p, R, right, up)
 
         self._draw_arrows(p, right, up, f, R)
         if self.hud is not None:
@@ -393,6 +403,8 @@ class GLScene3D(SceneBase, QtOpenGLWidgets.QOpenGLWidget):
     """GPU-tegning: modellen tegnes med OpenGL (moderngl); bakgrunn, piler og HUD med QPainter oppå."""
 
     HI_DETAIL = True
+    IS_GL = True
+    ENV_NAMES = list(GL_ENVS)
     failed = QtCore.Signal(str)
 
     def __init__(self) -> None:
@@ -400,7 +412,7 @@ class GLScene3D(SceneBase, QtOpenGLWidgets.QOpenGLWidget):
         fmt = QtGui.QSurfaceFormat()
         fmt.setProfile(QtGui.QSurfaceFormat.CompatibilityProfile)
         fmt.setDepthBufferSize(24)
-        fmt.setSamples(4)
+        fmt.setSamples(0)
         fmt.setSwapInterval(1)
         self.setFormat(fmt)
         self._gl = None
@@ -409,9 +421,9 @@ class GLScene3D(SceneBase, QtOpenGLWidgets.QOpenGLWidget):
     def initializeGL(self) -> None:  # noqa: N802
         try:
             import moderngl
-            from .gl_renderer import GLModelRenderer
+            from .gl_renderer import GLSceneRenderer
             ctx = moderngl.create_context()
-            self._gl = GLModelRenderer(ctx)
+            self._gl = GLSceneRenderer(ctx)
             self.gl_info = ctx.info.get("GL_RENDERER", "?")
         except Exception as exc:  # noqa: BLE001
             self._dead = True
@@ -432,14 +444,25 @@ class GLScene3D(SceneBase, QtOpenGLWidgets.QOpenGLWidget):
             QtCore.QTimer.singleShot(0, lambda m=msg: self.failed.emit(m))
         p.end()
 
-    def _draw_model(self, p, R, f, right, up) -> None:
+    def _proj(self, pts, right, up):
+        """Perspektiv, samme som GLSL projectW i gl_renderer."""
+        from .gl_renderer import PERSP_DIST_R
+        D = PERSP_DIST_R * self.model.radius
+        f, _, _ = self._basis()
+        zd = np.asarray(pts) @ f + D
+        s = D / zd
+        cx, cy = self.width() / 2, self.height() / 2 + 10
+        return cx + self.zoom * (pts @ right) * s, cy - self.zoom * (pts @ up) * s
+
+    def _draw_gl_scene(self, p, R, f, right, up) -> None:
         if self._gl is None:
             return
         dpr = self.devicePixelRatioF()
         p.beginNativePainting()
         try:
-            self._gl.draw(self.defaultFramebufferObject(), (int(self.width() * dpr), int(self.height() * dpr)),
-                          (self.width(), self.height()), self.model, R, f, right, up, self.zoom, self.env)
+            self._gl.draw_frame(self.defaultFramebufferObject(), (int(self.width() * dpr), int(self.height() * dpr)),
+                                (self.width(), self.height()), self.model, R, f, right, up, self.zoom, self._env_name,
+                                self.flame_level, self.ground_z)
         finally:
             p.endNativePainting()
 
@@ -488,6 +511,9 @@ class SceneHost(QtWidgets.QWidget):
             self._lay.removeWidget(old)
             old.hide()
             old.deleteLater()
+        if old is None and on:
+            new.elevation = math.radians(13)
+            new.zoom = new.model.zoom_hint * 0.68
         self._lay.addWidget(new)
         self.__dict__["_scene"] = new
         if on:
@@ -528,7 +554,7 @@ class SceneControls(QtWidgets.QWidget):
         self.model_box = QtWidgets.QComboBox()
         self.model_box.addItems(list(MODEL_BUILDERS))
         self.env_box = QtWidgets.QComboBox()
-        self.env_box.addItems(list(ENVIRONMENTS))
+        self.env_box.addItems(scene.ENV_NAMES)
         self.arrow_btn = QtWidgets.QToolButton()
         self.arrow_btn.setText("Vektorpiler")
         self.arrow_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
@@ -561,7 +587,15 @@ class SceneControls(QtWidgets.QWidget):
         self.trail_box.toggled.connect(self._set_trail)
         self.orbit_box.toggled.connect(self._set_orbit)
 
+    def _fill_envs(self) -> None:
+        self.env_box.blockSignals(True)
+        self.env_box.clear()
+        self.env_box.addItems(self.scene.ENV_NAMES)
+        self.env_box.setCurrentText(self.scene._env_name)
+        self.env_box.blockSignals(False)
+
     def _gpu_changed(self, on: bool) -> None:
+        self._fill_envs()
         self.gpu_box.blockSignals(True)
         self.gpu_box.setChecked(on)
         self.gpu_box.blockSignals(False)

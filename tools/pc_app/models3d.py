@@ -55,6 +55,7 @@ class Model:
     uv: np.ndarray | None = None         # (F,4,2) teksturkoordinater (GPU)
     spec: np.ndarray | None = None       # (F,) blankhet 0..1 (GPU)
     atlas: QtGui.QImage | None = None    # teksturatlas (GPU)
+    emis: np.ndarray | None = None       # (F,) selvlysing (GPU, gir bloom)
 
     @property
     def zoom_hint(self) -> float:
@@ -95,6 +96,8 @@ class _Builder:
         self.cols: list[tuple] = []
         self.specs: list[float] = []
         self.texes: list[str | None] = []
+        self.emiss: list[float] = []
+        self.cur_emis = 0.0
         self.textures: dict[str, QtGui.QImage] = {}
 
     def _add(self, quad, n, color, spec=0.25, tex=None) -> None:
@@ -104,6 +107,7 @@ class _Builder:
         self.cols.append((c.red(), c.green(), c.blue()))
         self.specs.append(spec)
         self.texes.append(tex)
+        self.emiss.append(self.cur_emis)
 
     # --- primitiver ---
     def box(self, center, size, color, rot_z_deg: float = 0.0, spec: float = 0.25, top_tex: str | None = None) -> None:
@@ -225,6 +229,7 @@ class _Builder:
         if self.hi:
             model.vnormals = _smooth_normals(corners, normals)
             model.spec = np.array(self.specs)
+            model.emis = np.array(self.emiss)
             model.uv, model.atlas = self._build_atlas()
         return model
 
@@ -315,6 +320,25 @@ def build_rocket(hi: bool = False) -> Model:
         b.prism(pts, 1, 0, 0.9, "#2b3a55", 0.5)          # u=x, v=z-retning
     b.sphere((18, 0, 7.4), (2.4, 2.4, 1.0), "#1b2a44", spec=0.9)                    # vindu
     if hi:
+        for k, x in enumerate((-26, -20, -14, -2, 10, 21)):                          # kraftige skjøter/ringer
+            b.lathe((0, 0, 0), 0, [(x - 0.5, R + 0.45), (x + 0.5, R + 0.45)], "#8d939e", 40, 0.7, caps=(False, False))
+        for k in range(18):                                                          # sjakkbrett-bånd (svart/hvitt)
+            if k % 2 == 0:
+                a0 = 2 * math.pi * k / 18
+                a1 = 2 * math.pi * (k + 1) / 18
+                for x0 in (-24.5, -22.5):
+                    q = [(x0, (R + 0.12) * math.cos(a), (R + 0.12) * math.sin(a)) for a in (a0, a1)]
+                    quad = [q[0], q[1], (x0 + 2.0, q[1][1], q[1][2]), (x0 + 2.0, q[0][1], q[0][2])]
+                    b._oriented(quad, np.zeros(3), "#15171c", 0.3)
+        b.cylinder((32, 0, 0), 0, 0.45, 0.45, 20, "#aeb4be", 10, spec=0.8)           # rømningstårn
+        b.lathe((42.5, 0, 0), 0, [(0.0, 0.55), (3.5, 0.0)], "#d9413b", 14, 0.6)
+        b.lathe((28, 0, 0), 0, [(0.0, 1.6), (2.0, 1.6)], "#aeb4be", 14, 0.7, caps=(False, False))
+        for k in range(4):                                                           # vernier-dyser
+            a = math.radians(45 + 90 * k)
+            b.lathe((-36.5, 8.2 * math.cos(a), 8.2 * math.sin(a)), 0, [(0, 1.2), (-2.2, 1.6), (-3.4, 2.2)], "#3d4350", 12, 0.8, caps=(False, False))
+        b.cur_emis = 1.0
+        b.lathe((0, 0, 0), 0, [(-39.5, 5.4), (-40.5, 5.0)], "#ff8a3c", 24, 0.2, caps=(True, False))   # glødende dyse
+        b.cur_emis = 0.0
         for x in (-8, 14):                                                         # rail buttons
             b.cylinder((x, 0, 9.0), 2, 1.0, 1.0, 1.6, "#9aa1ac", 12, spec=0.8)
         b.cylinder((22, 0, 8.4), 2, 0.9, 0.9, 1.0, "#15171c", 12)
@@ -412,3 +436,88 @@ def get_model(name: str, hi: bool = False) -> Model:
     if key not in _CACHE:
         _CACHE[key] = MODEL_BUILDERS[name](hi)
     return _CACHE[key]
+
+
+def _tower(b: _Builder, x: float, y: float, h: float, w: float, col="#c8452e") -> None:
+    """Gitter-tårn: fire ben, tverrbånd i hver etasje og servicebrygger."""
+    t = 0.035 * w
+    levels = int(h / (0.9 * w)) + 1
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            b.box((x + sx * w / 2, y + sy * w / 2, h / 2), (t, t, h), col, spec=0.35)
+    for i in range(levels + 1):
+        z = i * h / levels
+        for sx in (-1, 1):
+            b.box((x + sx * w / 2, y, z), (t * 0.7, w, t * 0.7), col, spec=0.35)
+            b.box((x, y + sx * w / 2, z), (w, t * 0.7, t * 0.7), col, spec=0.35)
+        if i < levels:                                                   # kryss (to korte skråstag per side, approks.)
+            zc = z + h / levels / 2
+            for sx in (-1, 1):
+                b.box((x + sx * w / 2, y, zc), (t * 0.5, w * 0.98, t * 0.5), col, spec=0.35)
+                b.box((x, y + sx * w / 2, zc), (w * 0.98, t * 0.5, t * 0.5), col, spec=0.35)
+    for z in (0.35 * h, 0.7 * h, h):                                      # brygger
+        b.box((x, y, z), (w * 1.35, w * 1.35, t * 1.2), "#4b5058", spec=0.4)
+    b.box((x, y - w * 0.7, 0.7 * h + 0.06 * w), (w * 0.9, t * 0.6, 0.12 * w), "#e8ecf2", spec=0.3)
+
+
+def _lamp_pole(b: _Builder, x: float, y: float, h: float) -> None:
+    b.cylinder((x, y, h / 2), 2, 0.012, 0.016, h, "#7a8089", 8, spec=0.6)
+    b.box((x, y, h), (0.12, 0.05, 0.03), "#30343a", spec=0.4)
+    b.cur_emis = 1.0
+    b.box((x, y, h - 0.02), (0.10, 0.04, 0.012), "#fff1c8", spec=0.2)
+    b.cur_emis = 0.0
+
+
+def build_scenery(kind: int) -> Model | None:
+    """Kulisser i enheter av modellradius (skaleres ved opptegning). kind 0 = oppskytingsrampe, 2 = måne."""
+    b = _Builder(True)
+    if kind == 0:
+        b.box((0, 0, 0.012), (6.6, 6.6, 0.024), "#6b6f75", spec=0.15)                     # betongplate
+        b.cylinder((0, 0, 0.05), 2, 1.3, 1.3, 0.1, "#3b3e44", 48, spec=0.25)                 # sentralt feste
+        b.box((0, 0, 0.14), (0.5, 3.0, 0.06), "#50555c", spec=0.4)
+        _tower(b, -2.6, 1.2, 3.2, 0.5)
+        for (x, y) in ((2.9, 2.9), (-2.9, -2.4), (3.1, -2.8), (-0.5, 3.4)):
+            _lamp_pole(b, x, y, 1.9)
+        for i, (x, y) in enumerate(((4.4, 0.8), (4.4, -0.2), (4.4, -1.2))):                  # tanker
+            b.cylinder((x, y, 0.38), 2, 0.34, 0.34, 0.76, "#e6e9ee", 28, spec=0.7)
+            b.lathe((x, y, 0.76), 2, [(0.0, 0.34), (0.12, 0.28), (0.2, 0.15), (0.24, 0.0)], "#e6e9ee", 28, spec=0.7, caps=(False, False))
+            b.cylinder((x, y, 0.05), 2, 0.30, 0.30, 0.10, "#50555c", 20, spec=0.4)
+        b.box((-0.2, -4.6, 0.3), (2.4, 1.0, 0.6), "#bcc2cb", spec=0.35)                     # bygg
+        b.box((-0.2, -4.6, 0.62), (2.5, 1.1, 0.06), "#5a606a", spec=0.3)
+        b.cur_emis = 0.9
+        for k in range(4):
+            b.box((-1.1 + 0.6 * k, -4.07, 0.35), (0.3, 0.02, 0.2), "#ffe9a8", spec=0.1)
+        b.cur_emis = 0.0
+        b.cylinder((3.6, -3.7, 0.9), 2, 0.025, 0.025, 1.8, "#9aa1ac", 8, spec=0.8)          # radiomast
+        b.cur_emis = 1.5
+        b.sphere((3.6, -3.7, 1.82), 0.03, "#ff3030", 6, 8)
+        b.cur_emis = 0.0
+    elif kind == 2:
+        b.sphere((-3.0, 2.0, 0.0), (0.9, 0.9, 0.9), "#d8dce4", 20, 32, spec=0.2)               # habitat-kuppel
+        b.cylinder((-3.0, 2.0, 0.2), 2, 0.95, 0.95, 0.06, "#6a7078", 32, spec=0.4)
+        b.box((-2.1, 2.0, 0.22), (0.8, 0.25, 0.4), "#9aa1ac", spec=0.5)
+        b.cur_emis = 0.9
+        b.box((-3.0, 1.1, 0.35), (0.25, 0.02, 0.2), "#bfe3ff", spec=0.1)
+        b.cur_emis = 0.0
+        b.cylinder((2.6, -2.0, 0.3), 2, 0.02, 0.02, 0.6, "#c7cbd3", 8, spec=0.8)
+        b.lathe((2.6, -2.0, 0.62), 2, [(0.0, 0.0), (0.04, 0.25), (0.1, 0.45)], "#f2f4f8", 24, spec=0.7, caps=(False, False))
+        for k in range(3):
+            b.box((-1.0 + 0.9 * k, 3.3, 0.18), (0.7, 0.4, 0.015), "#1d3f7d", spec=0.9)
+            b.cylinder((-1.0 + 0.9 * k, 3.3, 0.08), 2, 0.012, 0.012, 0.16, "#9aa1ac", 6, spec=0.8)
+        rng = random.Random(9)
+        for _ in range(26):
+            ang, rr = rng.uniform(0, 6.28), rng.uniform(1.5, 6.0)
+            s = rng.uniform(0.05, 0.22)
+            b.sphere((rr * math.cos(ang), rr * math.sin(ang), s * 0.2), (s, s * rng.uniform(0.7, 1.1), s * 0.55), "#5f5d5a", 6, 10, spec=0.1)
+    else:
+        return None
+    return b.finish("kulisser")
+
+
+_SC_CACHE: dict[int, Model | None] = {}
+
+
+def get_scenery(kind: int):
+    if kind not in _SC_CACHE:
+        _SC_CACHE[kind] = build_scenery(kind)
+    return _SC_CACHE[kind]
