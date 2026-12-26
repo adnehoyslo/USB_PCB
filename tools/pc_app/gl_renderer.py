@@ -26,10 +26,11 @@ def _n(v):
 
 # id: 0 dag/oppskytingsrampe, 1 bane, 2 måne, 3 studio
 GL_ENVS = {
-    "Oppskytingsrampe": dict(id=0, light=_n((-0.45, 0.60, 0.55)), sun=(8.0, 7.3, 6.3), amb_sky=(0.42, 0.58, 0.85), amb_gnd=(0.20, 0.24, 0.14), ground=True),
+    "Studio lys": dict(id=3, light=_n((-0.35, -0.5, 0.8)), sun=(3.4, 3.3, 3.2), amb_sky=(0.62, 0.64, 0.68), amb_gnd=(0.36, 0.37, 0.39), ground=True, cam_light=True, soft=3.6, fill=0.30),
+    "Studio mørk": dict(id=4, light=_n((-0.35, -0.5, 0.8)), sun=(4.2, 4.1, 4.0), amb_sky=(0.30, 0.32, 0.38), amb_gnd=(0.07, 0.07, 0.09), ground=True, cam_light=True, soft=3.6, fill=0.30),
     "Lav bane": dict(id=1, light=_n((-0.40, 0.55, 0.45)), sun=(11.0, 10.0, 8.8), amb_sky=(0.16, 0.20, 0.32), amb_gnd=(0.22, 0.38, 0.70), ground=False),
+    "Oppskytingsrampe": dict(id=0, light=_n((-0.45, 0.60, 0.55)), sun=(8.0, 7.3, 6.3), amb_sky=(0.42, 0.58, 0.85), amb_gnd=(0.20, 0.24, 0.14), ground=True),
     "Månen": dict(id=2, light=_n((-0.55, 0.50, 0.30)), sun=(8.0, 7.6, 6.9), amb_sky=(0.07, 0.07, 0.09), amb_gnd=(0.22, 0.21, 0.20), ground=True),
-    "Studio": dict(id=3, light=_n((-0.5, -0.2, 0.75)), sun=(6.0, 6.0, 6.2), amb_sky=(0.55, 0.60, 0.70), amb_gnd=(0.10, 0.11, 0.14), ground=True),
 }
 
 COMMON = """
@@ -71,6 +72,9 @@ uniform vec3 uSunCol;
 uniform vec3 uAmbSky;
 uniform vec3 uAmbGnd;
 uniform float uTime;
+uniform vec3 uFillDir;
+uniform vec3 uFillCol;
+uniform float uSoft;
 
 vec3 starField(vec3 d) {
     vec3 p = d * 220.0; vec3 c = floor(p);
@@ -171,12 +175,17 @@ vec3 moonSky(vec3 d, bool full) {
     return col;
 }
 
+vec3 studioBg() { return uEnv == 3 ? vec3(0.70, 0.72, 0.76) : vec3(0.050, 0.055, 0.068); }
+
 vec3 studioSky(vec3 d, bool full) {
-    vec3 col = mix(vec3(0.03, 0.035, 0.05), vec3(0.20, 0.23, 0.30), clamp(d.z * 0.5 + 0.5, 0.0, 1.0));
-    float s1 = smoothstep(0.70, 0.92, dot(d, normalize(vec3(0.5, -0.6, 0.6))));
-    float s2 = smoothstep(0.85, 0.93, dot(d, normalize(vec3(-0.7, 0.3, 0.5))));
-    float s3 = smoothstep(0.90, 0.96, dot(d, normalize(vec3(0.0, 0.8, 0.5))));
-    return col + (vec3(1.0, 0.97, 0.92) * s1 * 0.9 + vec3(0.7, 0.8, 1.0) * s2 * 0.5 + vec3(1.0, 0.8, 0.6) * s3 * 0.4) * (full ? 0.0 : 1.0);
+    vec3 bg = studioBg();
+    if (full) return bg * (1.0 - (uEnv == 3 ? 0.20 : 0.55) * clamp(d.z, 0.0, 1.0));
+    // myke lysbokser: kun synlige i blanke overflaters refleksjoner
+    float s1 = smoothstep(0.55, 0.95, dot(d, normalize(vec3(-0.5, -0.6, 0.7))));
+    float s2 = smoothstep(0.60, 0.95, dot(d, normalize(vec3(0.8, 0.2, 0.5))));
+    float s3 = smoothstep(0.70, 0.98, dot(d, vec3(0.0, 0.0, 1.0)));
+    float k = uEnv == 3 ? 1.0 : 0.6;
+    return bg * 0.9 + (vec3(1.0, 0.98, 0.95) * s1 * 1.1 + vec3(0.85, 0.9, 1.0) * s2 * 0.6 + vec3(1.0) * s3 * 0.5) * k;
 }
 
 vec3 envSky(vec3 d, bool full) {
@@ -223,8 +232,8 @@ float shadowAt(vec3 w, vec3 n) {
     vec3 uvz = vec3(ls.xy * 0.5 + 0.5, ls.z * 0.5 + 0.5 - 0.0025);
     float texel = 1.0 / 2048.0;
     float s = 0.0;
-    for (int i = -2; i <= 2; i++) for (int j = -2; j <= 2; j++) s += texture(uShadow, vec3(uvz.xy + vec2(i, j) * texel * 1.3, uvz.z));
-    return s / 25.0;
+    for (int i = -3; i <= 3; i++) for (int j = -3; j <= 3; j++) s += texture(uShadow, vec3(uvz.xy + vec2(i, j) * texel * uSoft, uvz.z));
+    return s / 49.0;
 }
 """
 
@@ -256,10 +265,10 @@ void main() {
         vec2 cell = fract(gq * 0.55 + 0.5) - 0.5;
         float edge = min(0.5 - abs(cell.x), 0.5 - abs(cell.y));
         float seam = 1.0 - smoothstep(0.0, 0.018, edge);                // panelskjøter
-        alb *= 1.0 - 0.45 * seam;
+        alb *= 1.0 - 0.14 * seam;
         vec2 rv = abs(fract(gq * 0.55 * 6.0 + 0.5) - 0.5);
         float rivet = smoothstep(0.07, 0.03, length(fract(gq * 3.3) - 0.5)) * step(edge, 0.05) * step(0.02, edge);
-        alb *= 1.0 + 0.25 * rivet;
+        alb *= 1.0 + 0.08 * rivet;
         rough += 0.25 * seam;
         N = normalize(N + (v_no * 0.0));
     }
@@ -282,7 +291,7 @@ void main() {
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
     vec3 spec = min(D * G * F / max(4.0 * ndl * ndv, 1e-3), vec3(3.0));
     float sh = ndl > 0.0 ? shadowAt(v_w, N) : 0.0;
-    vec3 direct = (diff / PI + spec) * uSunCol * ndl * sh;
+    vec3 direct = (diff / PI + spec) * uSunCol * ndl * sh + diff / PI * uFillCol * max(dot(N, uFillDir), 0.0);
     float ao = 1.0;
     if (uEnv != 1) ao = mix(0.55, 1.0, smoothstep(uGroundZ, uGroundZ + uR0 * 1.1, v_w.z));
     ao *= 0.78 + 0.22 * smoothstep(-0.5, 0.8, dot(N, vec3(0, 0, 1)) * 0.5 + 0.5);
@@ -351,19 +360,19 @@ void main() {
         alb = vec3(0.30, 0.29, 0.27) * (0.55 + 0.7 * nz) * clamp(1.0 + 0.7 * cr, 0.45, 1.5);
         alb *= 1.0 + 0.2 * noise(vec3(q * 12.0, 1.0));
     } else {
-        vec2 g = abs(fract(q * 0.5 + 0.5) - 0.5);
-        float line = smoothstep(0.012, 0.0, min(g.x, g.y));
-        alb = vec3(0.05, 0.055, 0.07) + vec3(0.10, 0.45, 0.65) * line * 0.5 * smoothstep(14.0, 2.0, r);
-        alb += vec3(0.06, 0.07, 0.09) * exp(-r * r / 30.0);
+        alb = uEnv == 3 ? vec3(0.66) : vec3(0.030);
     }
     vec3 N = vec3(0, 0, 1);
     float sh = shadowAt(v_w, N);
     float ndl = max(dot(N, uSunDir), 0.0);
-    vec3 col = alb * (uSunCol / PI * ndl * sh + mix(uAmbGnd, uAmbSky, 0.75));
+    vec3 col = alb * (uSunCol / PI * ndl * sh + mix(uAmbGnd, uAmbSky, 0.75) + uFillCol / PI * max(dot(N, uFillDir), 0.0));
     if (uEnv == 0) {
         col = mix(col, daySky(normalize(vec3(-V.xy, 0.01)), false) * 0.95, fog);
-    } else if (uEnv == 3) {
-        col = mix(vec3(0.115, 0.13, 0.17), col, smoothstep(26.0, 6.0, r));
+    } else if (uEnv >= 3) {
+        float blob = exp(-dot(q, q) / 2.2);
+        col *= 1.0 - (uEnv == 3 ? 0.30 : 0.55) * blob;                       // myk kontaktskygge/okklusjon
+        col += (uEnv == 3 ? vec3(0.04) : vec3(0.015)) * exp(-dot(q, q) / 40.0); // svakt spotlys på gulvet
+        col = mix(studioBg(), col, smoothstep(26.0, 7.0, r));
     }
     fragColor = vec4(col, 1.0);
 }
@@ -447,11 +456,11 @@ COMP_FS = """
 in vec2 uv; uniform sampler2D uScene; uniform sampler2D uBloom; uniform float uExposure; out vec4 o;
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
-    vec3 c = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * 0.75;
+    vec3 c = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * 0.32;
     c = aces(c * uExposure);
     c = pow(c, vec3(1.0 / 2.2));
     float v = length(uv - 0.5);
-    c *= 1.0 - 0.38 * smoothstep(0.35, 0.85, v);
+    c *= 1.0 - 0.16 * smoothstep(0.4, 0.9, v);
     c = mix(c, c * vec3(1.03, 1.0, 0.97), 0.5);
     o = vec4(c, 1.0);
 }
@@ -603,12 +612,18 @@ class GLSceneRenderer:
         setv("uAmbSky", tuple(env["amb_sky"]))
         setv("uAmbGnd", tuple(env["amb_gnd"]))
         setv("uTime", t)
+        setv("uFillDir", tuple(float(x) for x in env.get("fill_dir", (0, 0, 1))))
+        setv("uFillCol", tuple(float(env.get("fill", 0.0)) * np.asarray(env["sun"])))
+        setv("uSoft", float(env.get("soft", 1.3)))
 
     # ---- tegning ----
     def draw_frame(self, fbo_id: int, size_px, size_logical, model, R, f, right, up, zoom: float, env_name: str,
                    flame_level: float, ground_z: float) -> None:
         ctx = self.ctx
-        env = GL_ENVS[env_name]
+        env = dict(GL_ENVS[env_name])
+        if env.get("cam_light"):
+            env["light"] = _n(-0.35 * f - 0.55 * right + 0.85 * up)
+            env["fill_dir"] = _n(-0.3 * f + 0.9 * right + 0.15 * up)
         t = time.monotonic() - self.t0
         w, h = size_px
         self._targets(w, h)

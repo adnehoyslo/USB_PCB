@@ -52,7 +52,7 @@ Test mot fysisk simulert bevegelse: `python3 -m unittest pc_app.test_estimator p
 
 ## Cockpit-visning
 
-`python3 -m pc_app.main --view cockpit` (eller velg «Cockpit» i Visning): 3D-kortet med skygge, stjernehimmel, orienteringsspor,
+`python3 -m pc_app.main --view render` (eller velg «3D-render» i Visning): 3D-kortet med skygge, stjernehimmel, orienteringsspor,
 HUD med kunstig horisont, yaw-skive, målere (|a|, |ω|, fart), strøm/temperatur og sparklinjer.
 Taster (klikk i bildet først): A = auto-rotér, T = spor av/på, V = alle vektorpiler av/på, 1/2/3 = kamera (skrå/oppefra/fra siden), R = nullstill kamera.
 

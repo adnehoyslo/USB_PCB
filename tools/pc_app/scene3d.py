@@ -74,7 +74,7 @@ class SceneBase:
     ENV_NAMES = list(ENVIRONMENTS)
     STATE = ("azimuth", "elevation", "zoom", "R0", "omega_body", "t_state", "axis_world", "rate_dps", "vel_world",
              "arrows", "flame_level", "show_trail", "auto_orbit", "sd_logging", "hud", "_trail", "_trail_t",
-             "_model_name", "_env_name")
+             "_model_name", "_env_name", "clean")
 
     def __init__(self) -> None:
         super().__init__()
@@ -98,6 +98,7 @@ class SceneBase:
         self.arrows = {k: True for k, _ in ARROW_KINDS}
         self.flame_level = 0.0
         self.show_trail = True
+        self.clean = False
         self.auto_orbit = False
         self.sd_logging = False              # LED2 blinker som på kortet
         self.hud = None                      # settes av cockpit-visningen
@@ -113,7 +114,7 @@ class SceneBase:
         self.ground_z = -0.85 * self.model.radius
         self._trail.clear()
         if reset_zoom:
-            self.zoom = self.model.zoom_hint * (0.68 if self.IS_GL else 1.0)
+            self.zoom = self.model.zoom_hint * 1.55
         self.update()
 
     def set_env(self, name: str) -> None:
@@ -306,7 +307,7 @@ class SceneBase:
         if self.hud is not None:
             from .hud import draw_hud
             draw_hud(p, self.width(), self.height(), self.hud)
-        else:
+        elif not getattr(self, "clean", False):
             p.setPen(QtGui.QColor("#8b949e"))
             p.drawText(10, 18, "Dra for å rotere kameraet, hjul for zoom")
 
@@ -512,8 +513,8 @@ class SceneHost(QtWidgets.QWidget):
             old.hide()
             old.deleteLater()
         if old is None and on:
-            new.elevation = math.radians(13)
-            new.zoom = new.model.zoom_hint * 0.68
+            new.elevation = math.radians(22)
+            new.zoom = new.model.zoom_hint * 1.55
         self._lay.addWidget(new)
         self.__dict__["_scene"] = new
         if on:

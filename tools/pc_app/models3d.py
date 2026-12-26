@@ -334,52 +334,28 @@ def build_board(hi: bool = False) -> Model:
 
 
 def build_rocket(hi: bool = False) -> Model:
+    """Ren, enkel sondrakett: hvit kropp, grafitt nese, to bånd, fire like finner og en dyseklokke."""
     b = _Builder(hi)
     R = 8.0
-    body = [(-30, R), (28, R)]
-    ogive = []                                                                    # tangent-ogive nese
-    L, steps = 30.0, (14 if hi else 6)
+    L, steps = 32.0, (18 if hi else 7)
     rho = (R * R + L * L) / (2 * R)
-    for i in range(steps + 1):
-        x = L * i / steps
-        ogive.append((28 + x, max(0.0, math.sqrt(rho * rho - (L - x) ** 2) + R - rho)))
-    b.lathe((0, 0, 0), 0, body, "#eef1f6", spec=0.55, caps=(False, False))
-    b.lathe((0, 0, 0), 0, ogive, "#b5453a", spec=0.6)
-    for x0, x1, col in ((-12, -9, "#b5453a"), (3, 7, "#2c3646"), (14, 15.5, "#2c3646")):   # bånd
-        b.lathe((0, 0, 0), 0, [(x0, R + 0.2), (x1, R + 0.2)], col, spec=0.6, caps=(False, False))
-    b.lathe((0, 0, 0), 0, [(-30, 5.2), (-33, 5.0), (-37, 5.8), (-42, 7.2)], "#3d4350", spec=0.8, caps=(False, False))   # dysekjegle
-    b.lathe((0, 0, 0), 0, [(-42, 7.2), (-41.5, 6.8), (-34, 4.6)], "#15171c", spec=0.3, caps=(False, False))              # innside
-    b.cylinder((-30.5, 0, 0), 0, 8.4, 8.4, 2.0, "#2c3646", caps=(True, True), spec=0.5)
-    fin = [(-4, 0), (6, 0), (6, 3), (3, 12), (-4, 14), (-6, 12), (-6, 3)] if hi else [(-6, 0), (6, 0), (0, 14)]
+    ogive = [(30 + L * i / steps, max(0.0, math.sqrt(rho * rho - (L - L * i / steps) ** 2) + R - rho)) for i in range(steps + 1)]
+    b.lathe((0, 0, 0), 0, [(-30, R), (30, R)], "#e8ebef", spec=0.5, caps=(False, False))
+    b.lathe((0, 0, 0), 0, ogive, "#30343c", spec=0.55)
+    b.lathe((0, 0, 0), 0, [(-12, R + 0.15), (-6, R + 0.15)], "#23262c", spec=0.5, caps=(False, False))
+    b.lathe((0, 0, 0), 0, [(14, R + 0.12), (15.4, R + 0.12)], "#c4452f", spec=0.5, caps=(False, False))
+    b.lathe((0, 0, 0), 0, [(-30, 5.4), (-33, 5.1), (-37, 5.9), (-42, 7.3)], "#4a4f59", spec=0.85, caps=(False, False))
+    b.lathe((0, 0, 0), 0, [(-42, 7.3), (-41.6, 7.0), (-34, 4.7)], "#16181c", spec=0.3, caps=(False, False))
+    b.cylinder((-30.5, 0, 0), 0, R + 0.1, R + 0.1, 1.2, "#30343c", 40 if hi else 16, spec=0.5)
+    fin = [(-4, 0.0), (-30, 0.0), (-30, 17.0), (-21, 17.0)]
     for sgn in (-1, 1):
-        # finne i XY-planet (±Y) og i XZ-planet (±Z)
-        b.prism([(x - 22, sgn * (y + 7.6)) for x, y in fin], 2, 0, 0.9, "#2c3646", 0.5)
-        pts = [(x - 22, sgn * (y + 7.6)) for x, y in fin]
-        b.prism(pts, 1, 0, 0.9, "#2c3646", 0.5)          # u=x, v=z-retning
-    b.sphere((18, 0, 7.4), (2.4, 2.4, 1.0), "#1b2a44", spec=0.9)                    # vindu
+        pts = [(x, sgn * (R - 0.6 + d)) for x, d in fin]
+        b.prism(pts, 2, 0, 1.0, "#30343c", 0.5)
+        b.prism(pts, 1, 0, 1.0, "#30343c", 0.5)
     if hi:
-        for k, x in enumerate((-26, -20, -14, -2, 10, 21)):                          # kraftige skjøter/ringer
-            b.lathe((0, 0, 0), 0, [(x - 0.5, R + 0.45), (x + 0.5, R + 0.45)], "#8d939e", 40, 0.7, caps=(False, False))
-        for k in range(18):                                                          # sjakkbrett-bånd (svart/hvitt)
-            if k % 2 == 0:
-                a0 = 2 * math.pi * k / 18
-                a1 = 2 * math.pi * (k + 1) / 18
-                for x0 in (-24.5, -22.5):
-                    q = [(x0, (R + 0.12) * math.cos(a), (R + 0.12) * math.sin(a)) for a in (a0, a1)]
-                    quad = [q[0], q[1], (x0 + 2.0, q[1][1], q[1][2]), (x0 + 2.0, q[0][1], q[0][2])]
-                    b._oriented(quad, np.zeros(3), "#15171c", 0.3)
-        b.cylinder((32, 0, 0), 0, 0.45, 0.45, 20, "#aeb4be", 10, spec=0.8)           # rømningstårn
-        b.lathe((42.5, 0, 0), 0, [(0.0, 0.55), (3.5, 0.0)], "#b5453a", 14, 0.6)
-        b.lathe((28, 0, 0), 0, [(0.0, 1.6), (2.0, 1.6)], "#aeb4be", 14, 0.7, caps=(False, False))
-        for k in range(4):                                                           # vernier-dyser
-            a = math.radians(45 + 90 * k)
-            b.lathe((-36.5, 8.2 * math.cos(a), 8.2 * math.sin(a)), 0, [(0, 1.2), (-2.2, 1.6), (-3.4, 2.2)], "#3d4350", 12, 0.8, caps=(False, False))
-        b.cur_emis = 1.0
-        b.lathe((0, 0, 0), 0, [(-39.5, 5.4), (-40.5, 5.0)], "#ff8a3c", 24, 0.2, caps=(True, False))   # glødende dyse
+        b.cur_emis = 0.8
+        b.lathe((0, 0, 0), 0, [(-39.5, 5.5), (-40.4, 5.1)], "#ff8a3c", 28, 0.2, caps=(True, False))
         b.cur_emis = 0.0
-        for x in (-8, 14):                                                         # rail buttons
-            b.cylinder((x, 0, 9.0), 2, 1.0, 1.0, 1.6, "#9aa1ac", 12, spec=0.8)
-        b.cylinder((22, 0, 8.4), 2, 0.9, 0.9, 1.0, "#15171c", 12)
     return b.finish("Rakett", flame=((-42.0, 0.0, 0.0), (-1.0, 0.0, 0.0), 46.0, 6.0))
 
 
@@ -465,7 +441,7 @@ def build_drone(hi: bool = False) -> Model:
 
 
 MODEL_BUILDERS = {"Kretskort": build_board, "Rakett": build_rocket, "Satellitt": build_satellite,
-                  "Fly": build_plane, "Drone": build_drone}
+                  "Drone": build_drone}
 _CACHE: dict[tuple, Model] = {}
 
 

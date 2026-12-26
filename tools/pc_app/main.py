@@ -16,6 +16,7 @@ from PySide6 import QtCore, QtWidgets
 from . import protocol as p
 from .model import DataModel
 from .reader import Reader
+from .render_page import RenderPage
 from .scene3d import SceneControls, SceneHost
 import numpy as np
 from .sources import SerialSource, SimulatorSource, available_ports
@@ -305,7 +306,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.record_btn = QtWidgets.QPushButton("Ta opp til CSV")
         self.record_btn.setCheckable(True)
         self.view_box = QtWidgets.QComboBox()
-        self.view_box.addItems(["Grafer", "Tall", "3D og estimat", "Cockpit"])
+        self.view_box.addItems(["Grafer", "Tall", "3D og estimat", "3D-render"])
         for wdg in (QtWidgets.QLabel("Port:"), self.port_box, self.refresh_btn, self.connect_btn):
             top.addWidget(wdg)
         top.addStretch(1)
@@ -354,7 +355,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stack.addWidget(self.numbers)
         self.estimate_page = EstimatePage(self.model.reset_estimator)
         self.stack.addWidget(self.estimate_page)
-        self.cockpit = CockpitPage()
+        self.cockpit = RenderPage()
         self.stack.addWidget(self.cockpit)
         root.addWidget(self.stack, 1)
 
@@ -551,7 +552,7 @@ def main() -> int:
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: sannsynlighet for tapt pakke")
     ap.add_argument("--sim-corrupt", type=float, default=0.0, help="simulator: sannsynlighet for korrupt pakke")
     ap.add_argument("--autostart", action="store_true", help="slå på alle strømmer ved tilkobling")
-    ap.add_argument("--view", choices=["grafer", "tall", "3d", "cockpit"], default="grafer", help="startvisning")
+    ap.add_argument("--view", choices=["grafer", "tall", "3d", "cockpit", "render"], default="grafer", help="startvisning")
     ap.add_argument("--screenshot", help="lagre skjermbilde til fil og avslutt (til testing)")
     ap.add_argument("--screenshot-after", type=float, default=4.0, help="sekunder før skjermbilde")
     args = ap.parse_args()
@@ -562,7 +563,7 @@ def main() -> int:
         for b in win.stream_btns.values():
             if b.isEnabled():
                 b.setChecked(True)
-    win.view_box.setCurrentIndex({"grafer": 0, "tall": 1, "3d": 2, "cockpit": 3}[args.view])
+    win.view_box.setCurrentIndex({"grafer": 0, "tall": 1, "3d": 2, "cockpit": 3, "render": 3}[args.view])
     win.show()
     if args.screenshot:
         def grab() -> None:
