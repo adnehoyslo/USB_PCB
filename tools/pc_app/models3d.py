@@ -110,22 +110,60 @@ class _Builder:
         self.emiss.append(self.cur_emis)
 
     # --- primitiver ---
-    def box(self, center, size, color, rot_z_deg: float = 0.0, spec: float = 0.25, top_tex: str | None = None) -> None:
+    def box(self, center, size, color, rot_z_deg: float = 0.0, spec: float = 0.25, top_tex: str | None = None,
+            bevel: float | None = None) -> None:
         c = np.asarray(center, float)
         half = np.asarray(size, float) / 2
         a = math.radians(rot_z_deg)
         Rz = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+        e = 0.0
+        if self.hi and top_tex is None:
+            e = min(0.10 * float(min(size)), 0.55) if bevel is None else bevel
+            e = min(e, 0.45 * float(min(size)))
+        if e < 0.03:
+            for axis in range(3):
+                for sign in (-1, 1):
+                    n = np.zeros(3)
+                    n[axis] = sign
+                    u, v = [k for k in range(3) if k != axis]
+                    quad = []
+                    for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                        q = np.zeros(3)
+                        q[axis], q[u], q[v] = sign * half[axis], su * half[u], sv * half[v]
+                        quad.append(c + Rz @ q)
+                    self._add(quad, Rz @ n, color, spec, top_tex if (axis == 2 and sign == 1) else None)
+            return
+        # fasede kanter: 6 flater, 12 kantstriper, 8 hjørnetrekanter (fanger lys som maskinerte kanter)
+        def P(x, y, z):
+            return c + Rz @ np.array([x, y, z])
+        h = half
         for axis in range(3):
+            u, v = [k for k in range(3) if k != axis]
             for sign in (-1, 1):
-                n = np.zeros(3)
-                n[axis] = sign
-                u, v = [k for k in range(3) if k != axis]
                 quad = []
                 for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
                     q = np.zeros(3)
-                    q[axis], q[u], q[v] = sign * half[axis], su * half[u], sv * half[v]
+                    q[axis], q[u], q[v] = sign * h[axis], su * (h[u] - e), sv * (h[v] - e)
                     quad.append(c + Rz @ q)
-                self._add(quad, Rz @ n, color, spec, top_tex if (axis == 2 and sign == 1) else None)
+                self._oriented(quad, c, color, spec)
+        for cax in range(3):
+            a_, b_ = [k for k in range(3) if k != cax]
+            for sa in (-1, 1):
+                for sb in (-1, 1):
+                    pts = []
+                    for sc in (-1, 1):
+                        A = np.zeros(3); B = np.zeros(3)
+                        A[a_], A[b_], A[cax] = sa * h[a_], sb * (h[b_] - e), sc * (h[cax] - e)
+                        B[a_], B[b_], B[cax] = sa * (h[a_] - e), sb * h[b_], sc * (h[cax] - e)
+                        pts.append((A, B))
+                    quad = [c + Rz @ pts[0][0], c + Rz @ pts[0][1], c + Rz @ pts[1][1], c + Rz @ pts[1][0]]
+                    self._oriented(quad, c, color, spec)
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                for sz in (-1, 1):
+                    tri = [P(sx * h[0], sy * (h[1] - e), sz * (h[2] - e)), P(sx * (h[0] - e), sy * h[1], sz * (h[2] - e)),
+                           P(sx * (h[0] - e), sy * (h[1] - e), sz * h[2])]
+                    self._oriented([tri[0], tri[1], tri[2], tri[2]], c, color, spec)
 
     def _oriented(self, quad, ref, color, spec) -> None:
         quad = np.asarray(quad, float)
@@ -269,7 +307,7 @@ def build_board(hi: bool = False) -> Model:
     b = _Builder(hi)
     if hi:
         b.textures["pcb"] = textures.pcb_top_texture()
-    b.box((0, 0, 0), BOARD_SIZE_MM, "#1f7a3a", spec=0.55, top_tex="pcb" if hi else None)   # første boks => oversiden er flate nr. 5
+    b.box((0, 0, 0), BOARD_SIZE_MM, "#1f7a3a", spec=0.38, top_tex="pcb" if hi else None, bevel=0.0)   # første boks => oversiden er flate nr. 5
     for name, c, s, col in BOARD_PARTS:
         spec = 0.9 if col in ("#b8c0cc", "#c0c4cc", "#d9b44a") else (0.5 if col == "#5a606a" else 0.35)
         b.box(c, s, col, spec=spec)
@@ -306,18 +344,18 @@ def build_rocket(hi: bool = False) -> Model:
         x = L * i / steps
         ogive.append((28 + x, max(0.0, math.sqrt(rho * rho - (L - x) ** 2) + R - rho)))
     b.lathe((0, 0, 0), 0, body, "#eef1f6", spec=0.55, caps=(False, False))
-    b.lathe((0, 0, 0), 0, ogive, "#d9413b", spec=0.6)
-    for x0, x1, col in ((-12, -9, "#d9413b"), (3, 7, "#2b3a55"), (14, 15.5, "#2b3a55")):   # bånd
+    b.lathe((0, 0, 0), 0, ogive, "#b5453a", spec=0.6)
+    for x0, x1, col in ((-12, -9, "#b5453a"), (3, 7, "#2c3646"), (14, 15.5, "#2c3646")):   # bånd
         b.lathe((0, 0, 0), 0, [(x0, R + 0.2), (x1, R + 0.2)], col, spec=0.6, caps=(False, False))
     b.lathe((0, 0, 0), 0, [(-30, 5.2), (-33, 5.0), (-37, 5.8), (-42, 7.2)], "#3d4350", spec=0.8, caps=(False, False))   # dysekjegle
     b.lathe((0, 0, 0), 0, [(-42, 7.2), (-41.5, 6.8), (-34, 4.6)], "#15171c", spec=0.3, caps=(False, False))              # innside
-    b.cylinder((-30.5, 0, 0), 0, 8.4, 8.4, 2.0, "#2b3a55", caps=(True, True), spec=0.5)
+    b.cylinder((-30.5, 0, 0), 0, 8.4, 8.4, 2.0, "#2c3646", caps=(True, True), spec=0.5)
     fin = [(-4, 0), (6, 0), (6, 3), (3, 12), (-4, 14), (-6, 12), (-6, 3)] if hi else [(-6, 0), (6, 0), (0, 14)]
     for sgn in (-1, 1):
         # finne i XY-planet (±Y) og i XZ-planet (±Z)
-        b.prism([(x - 22, sgn * (y + 7.6)) for x, y in fin], 2, 0, 0.9, "#2b3a55", 0.5)
+        b.prism([(x - 22, sgn * (y + 7.6)) for x, y in fin], 2, 0, 0.9, "#2c3646", 0.5)
         pts = [(x - 22, sgn * (y + 7.6)) for x, y in fin]
-        b.prism(pts, 1, 0, 0.9, "#2b3a55", 0.5)          # u=x, v=z-retning
+        b.prism(pts, 1, 0, 0.9, "#2c3646", 0.5)          # u=x, v=z-retning
     b.sphere((18, 0, 7.4), (2.4, 2.4, 1.0), "#1b2a44", spec=0.9)                    # vindu
     if hi:
         for k, x in enumerate((-26, -20, -14, -2, 10, 21)):                          # kraftige skjøter/ringer
@@ -331,7 +369,7 @@ def build_rocket(hi: bool = False) -> Model:
                     quad = [q[0], q[1], (x0 + 2.0, q[1][1], q[1][2]), (x0 + 2.0, q[0][1], q[0][2])]
                     b._oriented(quad, np.zeros(3), "#15171c", 0.3)
         b.cylinder((32, 0, 0), 0, 0.45, 0.45, 20, "#aeb4be", 10, spec=0.8)           # rømningstårn
-        b.lathe((42.5, 0, 0), 0, [(0.0, 0.55), (3.5, 0.0)], "#d9413b", 14, 0.6)
+        b.lathe((42.5, 0, 0), 0, [(0.0, 0.55), (3.5, 0.0)], "#b5453a", 14, 0.6)
         b.lathe((28, 0, 0), 0, [(0.0, 1.6), (2.0, 1.6)], "#aeb4be", 14, 0.7, caps=(False, False))
         for k in range(4):                                                           # vernier-dyser
             a = math.radians(45 + 90 * k)
@@ -359,7 +397,7 @@ def build_satellite(hi: bool = False) -> Model:
     for sgn in (-1, 1):                                                               # solcellevinger
         b.cylinder((0, sgn * 5.6, 0), 0, 0.9, 0.9, 20, "#8e939c", spec=0.9)
         for k in range(3):
-            b.box((0, sgn * (11.5 + 13.2 * k), 0), (24, 12.8, 0.7), "#ffffff" if hi else "#1d3f7d", spec=0.9, top_tex="solar" if hi else None)
+            b.box((0, sgn * (11.5 + 13.2 * k), 0), (24, 12.8, 0.7), "#ffffff" if hi else "#1d3f7d", spec=0.6, top_tex="solar" if hi else None, bevel=0.0)
             if not hi and k % 2:
                 pass
     b.cylinder((0, 0, 11), 2, 0.9, 0.9, 12, "#e0e3ea", spec=0.8)                       # antenne
@@ -379,17 +417,17 @@ def build_plane(hi: bool = False) -> Model:
     b = _Builder(hi)
     prof = [(-34, 0.8), (-30, 1.8), (-20, 3.6), (-8, 4.5), (14, 4.5), (24, 3.9), (31, 2.4), (35.5, 0.0)]
     b.lathe((0, 0, 0), 0, prof, "#eef1f6", spec=0.65, caps=(False, False))
-    b.lathe((0, 0, 0), 0, [(24, 3.92), (31, 2.42), (35.5, 0.0)], "#d9413b", spec=0.65, caps=(False, False))
+    b.lathe((0, 0, 0), 0, [(24, 3.92), (31, 2.42), (35.5, 0.0)], "#b5453a", spec=0.65, caps=(False, False))
     for x0, x1 in ((-2, 1),):
-        b.lathe((0, 0, 0), 0, [(x0, 4.55), (x1, 4.55)], "#2b3a55", spec=0.6, caps=(False, False))
+        b.lathe((0, 0, 0), 0, [(x0, 4.55), (x1, 4.55)], "#2c3646", spec=0.6, caps=(False, False))
     wing = [(-5, 0), (9, 0), (5, 37), (1.5, 37)]
     for s in (-1, 1):
         b.prism([(x, s * y) for x, y in wing], 2, -0.5, 1.0, "#cfd6e2", 0.7)
         b.prism([(x - 31, s * y * 0.36) for x, y in [(-3, 0), (8, 0), (4, 13), (0.5, 13)]], 2, 0.4, 0.8, "#cfd6e2", 0.7)
-        b.prism([(3 + dx, 37.0 * s + s * dy) for dx, dy in [(0, 0), (4, 0), (1, 1.0), (0, 1.0)]], 2, 0, 0.6, "#d9413b", 0.6)
+        b.prism([(3 + dx, 37.0 * s + s * dy) for dx, dy in [(0, 0), (4, 0), (1, 1.0), (0, 1.0)]], 2, 0, 0.6, "#b5453a", 0.6)
         b.lathe((6, s * 14, -3.6), 0, [(-6, 1.2), (-4, 2.4), (3, 2.4), (5, 1.7)], "#8a909c", n=(24 if hi else 12), spec=0.8)
         b.lathe((6, s * 14, -3.6), 0, [(5, 1.7), (5.3, 1.1)], "#15171c", n=(24 if hi else 12), spec=0.3, caps=(False, True))
-    b.prism([(-34 + x, z) for x, z in [(0, 0), (9, 0), (5, 13), (1, 13)]], 1, 0, 1.0, "#d9413b", 0.6, origin=(0, 0, 3.0))
+    b.prism([(-34 + x, z) for x, z in [(0, 0), (9, 0), (5, 13), (1, 13)]], 1, 0, 1.0, "#b5453a", 0.6, origin=(0, 0, 3.0))
     b.sphere((19, 0, 3.4), (5.0, 2.4, 2.0), "#1b2a44", spec=0.95)                      # cockpit
     if hi:
         for x in (-12, 4, 22):
@@ -409,7 +447,7 @@ def build_drone(hi: bool = False) -> Model:
             x, y = sx * 19.8, sy * 19.8
             b.cylinder((x, y, 1.8), 2, 2.6, 2.6, 3.8, "#1b1d24", 20, spec=0.7)
             b.cylinder((x, y, 4.0), 2, 0.7, 0.7, 1.2, "#9aa1ac", 12, spec=0.9)
-            col = "#d9413b" if sx > 0 else "#e9edf3"
+            col = "#b5453a" if sx > 0 else "#e9edf3"
             for rot in (0, 90):                                                    # to-blads propell
                 a = math.radians(rot + 25)
                 R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
@@ -479,8 +517,8 @@ def build_scenery(kind: int) -> Model | None:
         for (x, y) in ((2.9, 2.9), (-2.9, -2.4), (3.1, -2.8), (-0.5, 3.4)):
             _lamp_pole(b, x, y, 1.9)
         for i, (x, y) in enumerate(((4.4, 0.8), (4.4, -0.2), (4.4, -1.2))):                  # tanker
-            b.cylinder((x, y, 0.38), 2, 0.34, 0.34, 0.76, "#e6e9ee", 28, spec=0.7)
-            b.lathe((x, y, 0.76), 2, [(0.0, 0.34), (0.12, 0.28), (0.2, 0.15), (0.24, 0.0)], "#e6e9ee", 28, spec=0.7, caps=(False, False))
+            b.cylinder((x, y, 0.38), 2, 0.34, 0.34, 0.76, "#d9dce2", 28, spec=0.7)
+            b.lathe((x, y, 0.76), 2, [(0.0, 0.34), (0.12, 0.28), (0.2, 0.15), (0.24, 0.0)], "#d9dce2", 28, spec=0.7, caps=(False, False))
             b.cylinder((x, y, 0.05), 2, 0.30, 0.30, 0.10, "#50555c", 20, spec=0.4)
         b.box((-0.2, -4.6, 0.3), (2.4, 1.0, 0.6), "#bcc2cb", spec=0.35)                     # bygg
         b.box((-0.2, -4.6, 0.62), (2.5, 1.1, 0.06), "#5a606a", spec=0.3)

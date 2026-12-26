@@ -27,9 +27,9 @@ def _n(v):
 # id: 0 dag/oppskytingsrampe, 1 bane, 2 måne, 3 studio
 GL_ENVS = {
     "Oppskytingsrampe": dict(id=0, light=_n((-0.45, 0.60, 0.55)), sun=(8.0, 7.3, 6.3), amb_sky=(0.42, 0.58, 0.85), amb_gnd=(0.20, 0.24, 0.14), ground=True),
-    "Lav bane": dict(id=1, light=_n((-0.40, 0.55, 0.45)), sun=(11.0, 10.0, 8.8), amb_sky=(0.05, 0.08, 0.16), amb_gnd=(0.10, 0.20, 0.42), ground=False),
-    "Månen": dict(id=2, light=_n((-0.55, 0.50, 0.30)), sun=(8.0, 7.6, 6.9), amb_sky=(0.03, 0.03, 0.04), amb_gnd=(0.14, 0.14, 0.14), ground=True),
-    "Studio": dict(id=3, light=_n((0.35, -0.45, 0.82)), sun=(6.0, 6.0, 6.2), amb_sky=(0.55, 0.60, 0.70), amb_gnd=(0.10, 0.11, 0.14), ground=True),
+    "Lav bane": dict(id=1, light=_n((-0.40, 0.55, 0.45)), sun=(11.0, 10.0, 8.8), amb_sky=(0.16, 0.20, 0.32), amb_gnd=(0.22, 0.38, 0.70), ground=False),
+    "Månen": dict(id=2, light=_n((-0.55, 0.50, 0.30)), sun=(8.0, 7.6, 6.9), amb_sky=(0.07, 0.07, 0.09), amb_gnd=(0.22, 0.21, 0.20), ground=True),
+    "Studio": dict(id=3, light=_n((-0.5, -0.2, 0.75)), sun=(6.0, 6.0, 6.2), amb_sky=(0.55, 0.60, 0.70), amb_gnd=(0.10, 0.11, 0.14), ground=True),
 }
 
 COMMON = """
@@ -173,10 +173,10 @@ vec3 moonSky(vec3 d, bool full) {
 
 vec3 studioSky(vec3 d, bool full) {
     vec3 col = mix(vec3(0.03, 0.035, 0.05), vec3(0.20, 0.23, 0.30), clamp(d.z * 0.5 + 0.5, 0.0, 1.0));
-    float s1 = smoothstep(0.80, 0.90, dot(d, normalize(vec3(0.5, -0.6, 0.6))));
+    float s1 = smoothstep(0.70, 0.92, dot(d, normalize(vec3(0.5, -0.6, 0.6))));
     float s2 = smoothstep(0.85, 0.93, dot(d, normalize(vec3(-0.7, 0.3, 0.5))));
     float s3 = smoothstep(0.90, 0.96, dot(d, normalize(vec3(0.0, 0.8, 0.5))));
-    return col + (vec3(1.0, 0.97, 0.92) * s1 * 2.2 + vec3(0.7, 0.8, 1.0) * s2 * 1.2 + vec3(1.0, 0.8, 0.6) * s3 * 1.0) * (full ? 0.0 : 1.0);
+    return col + (vec3(1.0, 0.97, 0.92) * s1 * 0.9 + vec3(0.7, 0.8, 1.0) * s2 * 0.5 + vec3(1.0, 0.8, 0.6) * s3 * 0.4) * (full ? 0.0 : 1.0);
 }
 
 vec3 envSky(vec3 d, bool full) {
@@ -206,8 +206,10 @@ SHADOW_FS = "#version 330\nvoid main() {}\n"
 MODEL_VS = COMMON + """
 in vec3 in_pos; in vec3 in_nrm; in vec3 in_col; in vec2 in_uv; in float in_spec; in float in_emis;
 uniform mat3 uR; uniform float uScl; uniform vec3 uOff;
+out vec3 v_p; out vec3 v_no;
 out vec3 v_w; out vec3 v_n; out vec3 v_col; out vec2 v_uv; out float v_spec; out float v_emis;
 void main() {
+    v_p = in_pos * uScl; v_no = in_nrm;
     v_w = uR * in_pos * uScl + uOff; v_n = uR * in_nrm; v_col = in_col; v_uv = in_uv; v_spec = in_spec; v_emis = in_emis;
     gl_Position = projectW(v_w);
 }
@@ -227,6 +229,7 @@ float shadowAt(vec3 w, vec3 n) {
 """
 
 MODEL_FS = COMMON + NOISE + ENVLIB + PBR + """
+in vec3 v_p; in vec3 v_no;
 in vec3 v_w; in vec3 v_n; in vec3 v_col; in vec2 v_uv; in float v_spec; in float v_emis;
 uniform sampler2D uTex;
 uniform float uGroundZ;
@@ -240,20 +243,44 @@ void main() {
     float rough = clamp(1.0 - v_spec * 0.85, 0.10, 1.0);
     float metal = smoothstep(0.55, 0.92, v_spec);
     vec3 alb = pow(v_col * texture(uTex, v_uv).rgb, vec3(2.2));
-    alb *= 0.90 + 0.20 * noise(v_w * 1.7 / uR0 * 30.0);
+    float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+    alb = mix(vec3(lum), alb, 0.82);                                  // mindre «leke-aktige» farger
+    // --- prosedyrisk overflatedetalj (i objektrommet, så den følger modellen) ---
+    vec3 P = v_p * 12.0 / uR0;
+    float fine = fbm3(P * 6.0);
+    alb *= 0.78 + 0.34 * fbm3(P * 0.9);                               // storskala flekker/slitasje
+    alb *= 0.92 + 0.16 * fine;
+    if (v_spec > 0.45 && v_emis < 0.01) {
+        vec3 an = abs(v_no);
+        vec2 gq = an.x > an.y && an.x > an.z ? P.yz : (an.y > an.z ? P.xz : P.xy);
+        vec2 cell = fract(gq * 0.55 + 0.5) - 0.5;
+        float edge = min(0.5 - abs(cell.x), 0.5 - abs(cell.y));
+        float seam = 1.0 - smoothstep(0.0, 0.018, edge);                // panelskjøter
+        alb *= 1.0 - 0.45 * seam;
+        vec2 rv = abs(fract(gq * 0.55 * 6.0 + 0.5) - 0.5);
+        float rivet = smoothstep(0.07, 0.03, length(fract(gq * 3.3) - 0.5)) * step(edge, 0.05) * step(0.02, edge);
+        alb *= 1.0 + 0.25 * rivet;
+        rough += 0.25 * seam;
+        N = normalize(N + (v_no * 0.0));
+    }
+    float e0 = fbm3(P * 14.0);
+    vec3 gB = vec3(fbm3(P * 14.0 + vec3(0.05, 0, 0)) - e0, fbm3(P * 14.0 + vec3(0, 0.05, 0)) - e0, fbm3(P * 14.0 + vec3(0, 0, 0.05)) - e0) / 0.05;
+    N = normalize(N + (gB - N * dot(gB, N)) * (0.015 + 0.03 * metal));
+    rough = clamp(rough + 0.22 * (fine - 0.5), 0.08, 1.0);
     vec3 F0 = mix(vec3(0.04), alb, metal);
     vec3 diff = alb * (1.0 - metal);
     float ndl = max(dot(N, L), 0.0);
     float ndv = max(dot(N, V), 1e-3);
     vec3 H = normalize(L + V);
     float ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
-    float a = rough * rough, a2 = a * a;
+    float rd = max(rough, 0.28);
+    float a = rd * rd, a2 = a * a;
     float dd = ndh * ndh * (a2 - 1.0) + 1.0;
     float D = a2 / (PI * dd * dd);
     float k = (rough + 1.0) * (rough + 1.0) / 8.0;
     float G = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
-    vec3 spec = D * G * F / max(4.0 * ndl * ndv, 1e-3);
+    vec3 spec = min(D * G * F / max(4.0 * ndl * ndv, 1e-3), vec3(3.0));
     float sh = ndl > 0.0 ? shadowAt(v_w, N) : 0.0;
     vec3 direct = (diff / PI + spec) * uSunCol * ndl * sh;
     float ao = 1.0;
@@ -303,7 +330,7 @@ void main() {
     float dist = length(camPos() - v_w) / uR0;
     if (uEnv == 0) {
         float nz = fbm(vec3(q * 0.35, 1.0));
-        vec3 grass = mix(vec3(0.05, 0.15, 0.03), vec3(0.15, 0.32, 0.05), nz);
+        vec3 grass = mix(vec3(0.07, 0.12, 0.04), vec3(0.19, 0.25, 0.08), nz);
         grass *= 0.8 + 0.4 * noise(vec3(q * 6.0, 2.0));
         vec3 dirt = mix(vec3(0.22, 0.17, 0.11), vec3(0.30, 0.23, 0.15), nz);
         vec3 conc = vec3(0.26) * (0.85 + 0.3 * noise(vec3(q * 4.0, 5.0)));
