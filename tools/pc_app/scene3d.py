@@ -455,7 +455,7 @@ class SceneHost(QtWidgets.QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        object.__setattr__(self, "_scene", None)
+        self.__dict__["_scene"] = None
         self.setMinimumSize(380, 300)
         self._lay = QtWidgets.QVBoxLayout(self)
         self._lay.setContentsMargins(0, 0, 0, 0)
@@ -489,7 +489,7 @@ class SceneHost(QtWidgets.QWidget):
             old.hide()
             old.deleteLater()
         self._lay.addWidget(new)
-        object.__setattr__(self, "_scene", new)
+        self.__dict__["_scene"] = new
         if on:
             new.failed.connect(self._gl_failed)
         self.setFocusProxy(new)
@@ -502,7 +502,7 @@ class SceneHost(QtWidgets.QWidget):
         self.set_gpu(False)
 
     def __getattr__(self, name):
-        sc = object.__getattribute__(self, "_scene")
+        sc = self.__dict__.get("_scene")
         if sc is None:
             raise AttributeError(name)
         return getattr(sc, name)
@@ -510,11 +510,11 @@ class SceneHost(QtWidgets.QWidget):
     def __setattr__(self, name, value) -> None:
         sc = self.__dict__.get("_scene")
         if sc is None or name in _OWN or name.startswith("_q") or name in ("_scene",):
-            object.__setattr__(self, name, value)
+            self.__dict__[name] = value
         elif hasattr(sc, name) and not hasattr(QtWidgets.QWidget, name):
             setattr(sc, name, value)
         else:
-            object.__setattr__(self, name, value)
+            self.__dict__[name] = value
 
 
 class SceneControls(QtWidgets.QWidget):
