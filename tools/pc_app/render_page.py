@@ -17,13 +17,18 @@ MONO = "Consolas, 'DejaVu Sans Mono', monospace"
 
 STYLE = f"""
 QFrame#card {{ background: #ffffff; border: 1px solid #dde1e7; border-radius: 10px; }}
-QLabel#cardTitle {{ color: #6b7280; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
-QLabel#key {{ color: #4b5563; font-size: 12px; }}
-QLabel#val {{ color: #111827; font-size: 13px; font-weight: 600; font-family: {MONO}; }}
-QLabel#big {{ color: #111827; font-size: 22px; font-weight: 600; font-family: {MONO}; }}
-QLabel#unit {{ color: #9ca3af; font-size: 11px; }}
-QLabel#statusOk {{ color: #15803d; font-weight: 600; }}
-QLabel#statusBad {{ color: #b91c1c; font-weight: 600; }}
+QFrame#card QLabel#cardTitle {{ color: #6b7280; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
+QFrame#card QLabel#key {{ color: #4b5563; font-size: 12px; }}
+QFrame#card QLabel#val {{ color: #111827; font-size: 13px; font-weight: 600; font-family: {MONO}; }}
+QFrame#card QLabel#big {{ color: #111827; font-size: 22px; font-weight: 600; font-family: {MONO}; }}
+QFrame#card QLabel#unit {{ color: #9ca3af; font-size: 11px; }}
+QFrame#card QLabel#statusOk {{ color: #15803d; font-weight: 600; }}
+QFrame#card QLabel#statusBad {{ color: #b91c1c; font-weight: 600; }}
+QFrame#card QCheckBox {{ color: #111827; spacing: 6px; }}
+QFrame#card QLabel {{ color: #111827; }}
+QFrame#card QComboBox {{ color: #111827; background: #ffffff; border: 1px solid #cfd4dc; border-radius: 6px; padding: 3px 8px; }}
+QFrame#card QComboBox QAbstractItemView {{ color: #111827; background: #ffffff; selection-background-color: #dbeafe; selection-color: #111827; }}
+QPushButton#chip {{ color: #111827; }}
 QPushButton#chip {{ background: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px 10px; }}
 QPushButton#chip:hover {{ background: #e5e7eb; }}
 """
