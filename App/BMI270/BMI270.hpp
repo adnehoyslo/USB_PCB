@@ -48,7 +48,7 @@ class BMI270 {
 
     // Ringbuffer: DMA/avbrudd skriver ett sample (12 byte) om gangen, hovedløkken henter ett og ett.
     // Hvert sample sendes videre med en gang (ingen venting på full batch). 128 samples = 256 ms slingringsmonn ved 500 Hz.
-    static constexpr uint32_t RING_SAMPLES = 128;
+    static constexpr uint32_t RING_SAMPLES = 256;
     std::array<uint8_t, 12 * RING_SAMPLES> ring;
     std::array<uint32_t, RING_SAMPLES> ringTickMs;
     volatile uint32_t head = 0;   // antall ferdige samples totalt (skrives i avbrudd)

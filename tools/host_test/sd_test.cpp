@@ -6,6 +6,8 @@
 #include <vector>
 
 int g_fail_write = 0;
+int g_card_ready = 1;
+extern "C" int SD_IsReady(void) { return g_card_ready; }
 using namespace Protocol;
 
 int main() {
@@ -44,6 +46,23 @@ int main() {
     assert(sd.hasError() && !sd.isOpen());
     sd.poll(s, 6200);
     assert(!sd.isOpen());                              // forsøker ikke på nytt mens biten står på
+    g_fail_write = 0;
+
+    // Kortet opptatt: ingenting skrives, køen vokser; når det er klart igjen tømmes den (ingen blokkering)
+    s.handleCommand({static_cast<uint8_t>(Cmd::SET_STREAMS), STREAM_IMU});   // lukk feilet logg
+    sd.poll(s, 7000);
+    s.handleCommand({static_cast<uint8_t>(Cmd::SET_STREAMS), STREAM_IMU | STREAM_SD_LOG});
+    sd.poll(s, 7100);
+    assert(sd.isOpen());
+    g_card_ready = 0;
+    s.pushImuBatch(raw, 50, 8000, 10);
+    for (int i = 0; i < 10; ++i) sd.poll(s, 7200 + i);
+    assert(s.pendingSdBytes() == 50 * (HEADER_SIZE + 12 + 1));              // uberørt mens kortet er opptatt
+    g_card_ready = 1;
+    sd.poll(s, 7300);
+    assert(s.pendingSdBytes() < 50 * (HEADER_SIZE + 12 + 1));               // én skriving per runde
+    for (int i = 0; i < 5; ++i) sd.poll(s, 7400 + i);
+    assert(s.pendingSdBytes() == 0 || s.pendingSdBytes() < 512);            // resten (<1 sektor) ligger til stopp
     std::printf("SD-logger test OK\n");
     return 0;
 }

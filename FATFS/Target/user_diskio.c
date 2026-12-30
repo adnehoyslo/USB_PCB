@@ -42,8 +42,13 @@
 
 static volatile DSTATUS Stat = STA_NOINIT;
 
+/* Tekstutskrift fra disk-driveren havner i SAMME USB-CDC-strøm som de binære pakkene og kan blokkere opptil
+   100 ms per sektor. Slå på (1) kun for feilsøking uten PC-programmet. */
+#define SD_DEBUG 0
+#if SD_DEBUG
 static char dbgbuf[80];
-static char dbgbuf2[80];
+#define dbgbuf2 dbgbuf
+#endif
 /* SD-kort kommandoer */
 #define CMD0    (0)         // GO_IDLE_STATE
 #define CMD8    (8)         // SEND_IF_COND
@@ -146,6 +151,8 @@ static void SD_SpiSpeedUp(void)
     HAL_SPI_Init(&hspi1);
 }
 
+#if SD_DEBUG
+#define SD_DBG_FMT(buf, ...) sprintf(buf, __VA_ARGS__)
 static void debug_print(const char *msg)
 {
     uint32_t len = strlen(msg);
@@ -158,6 +165,22 @@ static void debug_print(const char *msg)
             HAL_Delay(1);
         }
     } while (result == USBD_BUSY && HAL_GetTick() < timeout);
+}
+#else
+#define debug_print(m) ((void)0)
+#define SD_DBG_FMT(...) ((void)0)
+#endif
+
+/* Ikke-blokkerende sjekk: sann når kortet ikke er opptatt med intern skriving. Brukes av SdLogger. */
+int SD_IsReady(void)
+{
+    if (Stat & STA_NOINIT) return 0;
+    SD_CS_Low();
+    SPI_TxRxByte(0xFF);
+    BYTE r = SPI_TxRxByte(0xFF);
+    SD_CS_High();
+    SPI_TxRxByte(0xFF);
+    return r == 0xFF;
 }
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -203,7 +226,7 @@ DSTATUS USER_initialize (
 )
 {
   /* USER CODE BEGIN INIT */
-sprintf(dbgbuf2, "disk_initialize KALT (pdrv=%d)\r\n", pdrv);
+SD_DBG_FMT(dbgbuf, "disk_initialize KALT (pdrv=%d)\r\n", pdrv);
 debug_print(dbgbuf2);
 
   BYTE n, cmd, ty, ocr[4];
@@ -257,7 +280,7 @@ debug_print(dbgbuf2);
       Stat = STA_NOINIT;
   }
 
-  sprintf(dbgbuf2, "disk_initialize FERDIG: CardType=0x%02X Stat=%d\r\n", ty, Stat);
+  SD_DBG_FMT(dbgbuf, "disk_initialize FERDIG: CardType=0x%02X Stat=%d\r\n", ty, Stat);
   debug_print(dbgbuf2);
 
   return Stat;
@@ -297,16 +320,16 @@ DRESULT USER_read (
 )
 {
   /* USER CODE BEGIN READ */
-    sprintf(dbgbuf, "disk_read: sector=%lu count=%u\r\n", (unsigned long)sector, count);
+    SD_DBG_FMT(dbgbuf, "disk_read: sector=%lu count=%u\r\n", (unsigned long)sector, count);
     debug_print(dbgbuf);
 
     if (pdrv || !count) {
-        sprintf(dbgbuf, "  -> tidlig exit: RES_PARERR (drv/count)\r\n");
+        SD_DBG_FMT(dbgbuf, "  -> tidlig exit: RES_PARERR (drv/count)\r\n");
         debug_print(dbgbuf);
         return RES_PARERR;
     }
     if (Stat & STA_NOINIT) {
-        sprintf(dbgbuf, "  -> tidlig exit: RES_NOTRDY (Stat=STA_NOINIT)\r\n");
+        SD_DBG_FMT(dbgbuf, "  -> tidlig exit: RES_NOTRDY (Stat=STA_NOINIT)\r\n");
         debug_print(dbgbuf);
         return RES_NOTRDY;
 }
@@ -331,7 +354,7 @@ DRESULT USER_read (
   SD_CS_High();
   SPI_TxRxByte(0xFF);
 
-  sprintf(dbgbuf, "  -> resultat: %d\r\n", count ? RES_ERROR : RES_OK);
+  SD_DBG_FMT(dbgbuf, "  -> resultat: %d\r\n", count ? RES_ERROR : RES_OK);
   debug_print(dbgbuf);
 
   return count ? RES_ERROR : RES_OK;
@@ -357,7 +380,7 @@ DRESULT USER_write (
 {
   /* USER CODE BEGIN WRITE */
   /* USER CODE HERE */
-sprintf(dbgbuf, "disk_write: sector=%lu count=%u\r\n", (unsigned long)sector, count);
+SD_DBG_FMT(dbgbuf, "disk_write: sector=%lu count=%u\r\n", (unsigned long)sector, count);
 debug_print(dbgbuf);
 
   if (pdrv || !count) return RES_PARERR;
@@ -366,23 +389,29 @@ debug_print(dbgbuf);
 
   if (!(CardType & CT_BLOCK)) sector *= 512;
 
-  if (count == 1) {
-      if ((SD_SendCmd(CMD24, sector) == 0) && SD_WaitReady(200)) {
-          SPI_TxRxByte(0xFE); // start-token for enkeltblokk-skriving
-          for (int i = 0; i < 512; i++) SPI_TxRxByte(buff[i]);
-          SPI_TxRxByte(0xFF); SPI_TxRxByte(0xFF); // dummy CRC
-
-          BYTE resp = SPI_TxRxByte(0xFF);
-          if ((resp & 0x1F) == 0x05) { // data akseptert
-              SD_WaitReady(500);       // vent til kortet er ferdig å skrive
-              count = 0;
-          }
+  /* Én og én sektor (CMD24). Kortet er opptatt en stund etter hver skriving; vi venter IKKE her, men
+     SD_SendCmd/CTRL_SYNC venter før neste kommando, og SdLogger hopper over runden mens kortet er opptatt. */
+  while (count) {
+      if (SD_SendCmd(CMD24, sector) != 0) break;
+      SPI_TxRxByte(0xFE);                                  // start-token for enkeltblokk-skriving
+      HAL_SPI_Transmit(&hspi1, (uint8_t*)buff, 512, 100);  // bulk i stedet for byte for byte
+      while (__HAL_SPI_GET_FLAG(&hspi1, SPI_FLAG_RXNE)) {  // tøm RX-FIFO (bytene vi fikk mens vi sendte)
+          volatile uint8_t d = *(__IO uint8_t*)&hspi1.Instance->DR;
+          (void)d;
       }
+      SPI_TxRxByte(0xFF); SPI_TxRxByte(0xFF);              // dummy CRC
+      BYTE resp = SPI_TxRxByte(0xFF);
+      if ((resp & 0x1F) != 0x05) break;                    // data ikke akseptert
+      SD_CS_High();
+      SPI_TxRxByte(0xFF);
+      buff += 512;
+      sector += (CardType & CT_BLOCK) ? 1 : 512;
+      count--;
   }
   SD_CS_High();
   SPI_TxRxByte(0xFF);
 
-  sprintf(dbgbuf, "  -> resultat: %d\r\n", count ? RES_ERROR : RES_OK);
+  SD_DBG_FMT(dbgbuf, "  -> resultat: %d\r\n", count ? RES_ERROR : RES_OK);
   debug_print(dbgbuf);
 
 return count ? RES_ERROR : RES_OK;

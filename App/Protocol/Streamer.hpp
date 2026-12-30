@@ -35,8 +35,8 @@ private:
 
 class Streamer {
 public:
-    static constexpr size_t TX_BUFFER_SIZE = 4096;  // ~3.7 batcher à 50 IMU-pakker
-    static constexpr size_t SD_BUFFER_SIZE = 4096;
+    static constexpr size_t TX_BUFFER_SIZE = 6144;
+    static constexpr size_t SD_BUFFER_SIZE = 8192;  // ~0.6 s data ved full logging, tåler at kortet er opptatt en stund
 
     // --- Kommandoer fra PC ---
     void handleCommand(const Command& cmd);          // kall fra main-loop (ikke fra ISR)
