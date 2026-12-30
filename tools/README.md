@@ -62,3 +62,9 @@ Modellen kan tegnes på GPU-en (avkryssingsboks «GPU» i verktøylinjen over 3D
 flater, 4× kantutjevning, teksturer (PCB-spor/silkscreen, solceller) og høyere detaljnivå. Krever `pip install moderngl`
 (står i `requirements.txt`) og OpenGL 3.3. Starter OpenGL ikke, faller programmet automatisk tilbake til CPU-tegning
 (QPainter, lavere detaljnivå). Tving CPU med miljøvariabelen `USB_PCB_RENDERER=cpu`.
+
+## Kjørbar app (Windows)
+
+Dobbeltklikk `bygg_exe.bat` i `tools`-mappen (krever Python og internett første gang). Resultatet havner i
+`dist\USB_PCB\USB_PCB.exe`; hele mappen `dist\USB_PCB` kan kopieres til en annen PC. Opprett gjerne en snarvei
+til exe-filen og legg til `--view render` som argument for å åpne rett på 3D-siden.
