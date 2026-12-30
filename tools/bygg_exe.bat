@@ -1,7 +1,7 @@
 @echo off
 REM Bygger USB_PCB.exe (mappe: dist\USB_PCB\). Kjør fra tools-mappen.
 python -m pip install -r requirements.txt pyinstaller || goto :err
-python -m PyInstaller --noconfirm --clean --windowed --name USB_PCB ^
+python -m PyInstaller --noconfirm --clean --windowed --name USB_PCB --icon assets\icon.ico --add-data "assets;assets" ^
   --collect-all moderngl --collect-all glcontext ^
   --hidden-import glcontext ^
   --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick ^

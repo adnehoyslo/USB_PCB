@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 import time
 
 import pyqtgraph as pg
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import protocol as p
 from .model import DataModel
@@ -557,7 +558,17 @@ def main() -> int:
     ap.add_argument("--screenshot-after", type=float, default=4.0, help="sekunder før skjermbilde")
     args = ap.parse_args()
 
+    if sys.platform == "win32":                      # eget ikon på oppgavelinjen (ikke Pythons)
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("adnehoyslo.USB_PCB")
+        except Exception:
+            pass
     app = QtWidgets.QApplication(sys.argv)
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    icon_path = os.path.join(base, "assets", "icon.png")
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QtGui.QIcon(icon_path))
     win = MainWindow(SIMULATOR if args.simulate else args.port, args.sim_drop, args.sim_corrupt)
     if args.autostart:
         for b in win.stream_btns.values():
